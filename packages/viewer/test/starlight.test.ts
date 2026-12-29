@@ -539,10 +539,12 @@ describe("emitStarlightSite micro-states", () => {
     const shot = await read(out, "src/components/AnnotatedShot.astro");
     expect(shot).toContain("width={width}");
     expect(shot).toContain("height={height}");
-    expect(shot).toContain("could not be loaded. Check your connection, then press Retry.");
+    expect(shot).toContain(
+      "Could not load screenshot for step {alt}. Check your connection, then press Retry.",
+    );
     expect(shot).toContain('class="annotated-shot-retry"');
     expect(shot).toContain('role="alert" hidden');
-    expect(shot).toContain("was not found when this site was built");
+    expect(shot).toContain("file not found when this site was built");
     expect(shot).toContain("--start-from");
     expect(shot).toContain("min-height: 160px;");
     expect(shot).toContain('<CopyId value={alt} kind="step id" />');

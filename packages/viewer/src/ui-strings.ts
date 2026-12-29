@@ -138,9 +138,9 @@ const EN: UiStrings = {
     aria: "Copy {kind} {value}",
     announceDone: "Copied {kind} {value} to the clipboard.",
     announceFallback:
-      "The clipboard is not available here. {kind} {value} is selected, press Ctrl+C (Cmd+C on a Mac) to copy it.",
+      "Clipboard unavailable. {kind} {value} is selected. Press Ctrl+C (Cmd+C on Mac) to copy.",
     announceFallbackSite:
-      "The clipboard is not available here. The {kind} is selected, press Ctrl+C (Cmd+C on a Mac) to copy it.",
+      "Clipboard unavailable. The {kind} is selected. Press Ctrl+C (Cmd+C on Mac) to copy.",
   },
   kinds: {
     "flow id": "flow id",
@@ -183,22 +183,22 @@ const EN: UiStrings = {
   },
   shot: {
     errorMsg:
-      "The screenshot for step {id} could not be loaded. Check that {file} is still next to this page, then press Retry.",
+      "Could not load screenshot for step {id}. Check that {file} is next to this page, then press Retry.",
     retry: "Retry",
     retrying: "Retrying\u2026",
     stillPrefix: "Still not loading after ",
     stillOne: " try. ",
     stillMany: " tries. ",
-    missingWhy: "No screenshot for this step. {file} was not found when this page was built.",
+    missingWhy: "Missing screenshot: {file} was not found when this page was built.",
     missingHow: "Capture it again with {command} then run {render}.",
     unsafe:
-      "This step's name cannot be used as a file name, so its screenshot and write-up were left out. Rename the step in the flow file, then run {run} and {render} again.",
-    thumbFailed: "This thumbnail could not be loaded. Open the flow to retry.",
+      "Step name cannot be used as a file name; screenshot and write-up skipped. Rename it in the flow file, then run {run} and {render}.",
+    thumbFailed: "Thumbnail failed to load. Open the flow to retry.",
     thumbMissing: "No screenshot yet. Open the flow to see how to capture it.",
   },
   index: {
     noFlows: "No flows yet. Run {run}, then {render}.",
-    noSteps: "This flow has no steps yet. Capture it with {run}, then run {render} again.",
+    noSteps: "No steps in this flow yet. Capture it with {run}, then run {render}.",
     cardNoSteps: "No steps yet",
     stepOne: "{n} step",
     stepMany: "{n} steps",
@@ -208,21 +208,19 @@ const EN: UiStrings = {
   notices: {
     unparsable: "annotations.json could not be parsed, {tail}",
     noList: "annotations.json has no annotations list, {tail}",
-    noCallouts:
-      "so this page shows the screenshots without call-outs. Fix the file, then run docsxai render again.",
+    noCallouts: "so screenshots appear without call-outs. Fix the file, then run docsxai render.",
     skippedOne:
-      "{n} annotation record was skipped: each needs a step name and copy text. Fix them in annotations.json, then run docsxai render again.",
+      "{n} annotation skipped: needs a step name and copy text. Fix it in annotations.json, then run docsxai render.",
     skippedMany:
-      "{n} annotation records were skipped: each needs a step name and copy text. Fix them in annotations.json, then run docsxai render again.",
+      "{n} annotations skipped: each needs a step name and copy text. Fix them in annotations.json, then run docsxai render.",
   },
   site: {
     description: "Step-by-step flows with annotated screenshots.",
     noFlows: "_(no flows yet: run `docsxai run`, then build the site again)_",
     flowsLabel: "Flows",
-    missingWhy: "No screenshot for step {id}. The file was not found when this site was built.",
+    missingWhy: "Missing screenshot for step {id}: file not found when this site was built.",
     missingHow: "Capture it with {command} then build the site again.",
-    errorMsg:
-      "The screenshot for step {id} could not be loaded. Check your connection, then press Retry.",
+    errorMsg: "Could not load screenshot for step {id}. Check your connection, then press Retry.",
     stepId: "Step id {copy}",
     zoomOpen: "Enlarge screenshot of step {id}",
     zoomHint: "Enlarge",
@@ -244,9 +242,9 @@ const ES: UiStrings = {
     aria: "Copiar {kind} {value}",
     announceDone: "Copiado al portapapeles: {kind} {value}.",
     announceFallback:
-      "El portapapeles no está disponible aquí. Texto seleccionado: {kind} {value}. Para copiarlo, pulsa Ctrl+C (Cmd+C en Mac).",
+      "Portapapeles no disponible. Texto seleccionado: {kind} {value}. Pulsa Ctrl+C (Cmd+C en Mac).",
     announceFallbackSite:
-      "El portapapeles no está disponible aquí. Texto seleccionado: {kind}. Para copiarlo, pulsa Ctrl+C (Cmd+C en Mac).",
+      "Portapapeles no disponible. Texto seleccionado: {kind}. Pulsa Ctrl+C (Cmd+C en Mac).",
   },
   kinds: {
     "flow id": "ID del flujo",
@@ -263,7 +261,7 @@ const ES: UiStrings = {
   shortcuts: {
     summary: "Atajos de teclado",
     intro:
-      "Las flechas y Inicio/Fin permiten moverse entre {what}. Las teclas se ignoran al escribir en un campo o con Ctrl, Alt o Cmd pulsadas.",
+      "Las flechas e Inicio/Fin permiten moverse entre {what}. Las teclas se ignoran al escribir en un campo o con Ctrl, Alt o Cmd pulsadas.",
     whatSteps: "pasos",
     whatFlows: "flujos",
     or: " o ",
@@ -295,16 +293,16 @@ const ES: UiStrings = {
     stillPrefix: "Sigue sin cargar tras ",
     stillOne: " intento. ",
     stillMany: " intentos. ",
-    missingWhy: "Falta la captura de este paso. No se encontró {file} al generar esta página.",
+    missingWhy: "Falta la captura: no se encontró {file} al generar esta página.",
     missingHow: "Para capturarla de nuevo, ejecuta {command} y después {render}.",
     unsafe:
-      "El nombre de este paso no se puede usar como nombre de archivo, así que se omitieron su captura y su descripción. Renombra el paso en el archivo del flujo y vuelve a ejecutar {run} y {render}.",
-    thumbFailed: "No se pudo cargar esta miniatura. Abre el flujo para reintentar.",
+      "El nombre del paso no sirve como nombre de archivo; se omitieron la captura y la descripción. Renómbralo en el archivo del flujo y ejecuta {run} y {render}.",
+    thumbFailed: "No se pudo cargar la miniatura. Abre el flujo para reintentar.",
     thumbMissing: "Aún no hay captura. Abre el flujo para ver cómo capturarla.",
   },
   index: {
     noFlows: "Aún no hay flujos. Ejecuta {run} y después {render}.",
-    noSteps: "Este flujo aún no tiene pasos. Captúralo con {run} y vuelve a ejecutar {render}.",
+    noSteps: "Este flujo aún no tiene pasos. Captúralo con {run} y ejecuta {render}.",
     cardNoSteps: "Aún no hay pasos",
     stepOne: "{n} paso",
     stepMany: "{n} pasos",
@@ -315,17 +313,17 @@ const ES: UiStrings = {
     unparsable: "No se pudo analizar annotations.json, {tail}",
     noList: "annotations.json no tiene lista de anotaciones, {tail}",
     noCallouts:
-      "por lo que esta página muestra las capturas sin anotaciones. Corrige el archivo y vuelve a ejecutar docsxai render.",
+      "por lo que las capturas se muestran sin anotaciones. Corrige el archivo y ejecuta docsxai render.",
     skippedOne:
-      "Se omitió {n} anotación: cada una necesita el nombre de un paso y un texto. Corrígela en annotations.json y vuelve a ejecutar docsxai render.",
+      "Se omitió {n} anotación: necesita el nombre de un paso y un texto. Corrígela en annotations.json y ejecuta docsxai render.",
     skippedMany:
-      "Se omitieron {n} anotaciones: cada una necesita el nombre de un paso y un texto. Corrígelas en annotations.json y vuelve a ejecutar docsxai render.",
+      "Se omitieron {n} anotaciones: cada una necesita el nombre de un paso y un texto. Corrígelas en annotations.json y ejecuta docsxai render.",
   },
   site: {
     description: "Flujos paso a paso con capturas anotadas.",
     noFlows: "_(aún no hay flujos: ejecuta `docsxai run` y vuelve a generar el sitio)_",
     flowsLabel: "Flujos",
-    missingWhy: "No hay captura del paso {id}. No se encontró el archivo al generar este sitio.",
+    missingWhy: "Falta la captura del paso {id}: no se encontró al generar este sitio.",
     missingHow: "Para capturarla, usa {command} y vuelve a generar el sitio.",
     errorMsg:
       "No se pudo cargar la captura del paso {id}. Comprueba tu conexión y pulsa Reintentar.",

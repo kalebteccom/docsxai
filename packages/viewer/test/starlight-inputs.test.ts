@@ -56,7 +56,7 @@ describe("a damaged annotations.json", () => {
   it("skips a record with no usable step or copy and keeps the others", async () => {
     await flow("f", [ann(5), ann("ok"), ann("no-copy", 7), null], ["ok.png"]);
     const r = await emit();
-    expect(r.warnings.some((w) => w.includes("3 annotation records were skipped"))).toBe(true);
+    expect(r.warnings.some((w) => w.includes("3 annotations skipped"))).toBe(true);
     const page = await mdx("f");
     expect(page).toContain("## ok");
     expect(page).not.toContain("no-copy");
