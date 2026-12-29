@@ -19,11 +19,12 @@ steps:
     commands:
       - pnpm install --frozen-lockfile --ignore-scripts --store-dir /tmp/pnpm-store
 
+  # Builds only what determinism and emitted-site consume: backend+engine and viewer.
   - name: build
     image: remotxai-ci:latest
     depends_on: [setup]
     commands:
-      - pnpm build
+      - pnpm --filter @docsxai/engine... --filter @docsxai/viewer build
 
   # Chromium goes into a per-pipeline directory in the container's /tmp, gone when the step ends, so the fetch and the tests share this step.
   # The keystone suite skips itself without Chromium; here Chromium is fetched first, so it runs. The two timeouts are the time budget: 5 minutes to fetch, 15 to test.

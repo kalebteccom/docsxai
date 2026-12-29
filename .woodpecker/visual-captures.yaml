@@ -27,13 +27,13 @@ steps:
     commands:
       - pnpm install --frozen-lockfile --ignore-scripts --store-dir /tmp/pnpm-store
 
-  # Builds the viewer and the docs site, then renders the sample pack and an empty pack into visual-work/ in the workspace.
+  # Builds only the viewer and the docs site (neither depends on other workspace packages), then renders the sample pack and an empty pack into visual-work/ in the workspace.
   - name: build
     image: remotxai-ci:latest
     depends_on: [setup]
     failure: ignore
     commands:
-      - pnpm build
+      - pnpm --filter @docsxai/viewer --filter @docsxai/website build
       - mkdir -p visual-work/empty-docs
       - node packages/viewer/dist/index.js build examples/ci/sample-repo/docs-workspace/docs visual-work/viewer
       - node packages/viewer/dist/index.js build visual-work/empty-docs visual-work/viewer-empty
