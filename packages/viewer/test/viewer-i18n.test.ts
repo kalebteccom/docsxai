@@ -75,7 +75,7 @@ describe("a Spanish page", () => {
       '<span class="shot-error-msg">No se pudo cargar la captura del paso open-sidebar. Comprueba que <code>screenshots/open-sidebar.png</code> sigue junto a esta página y pulsa Reintentar.</span> <button type="button" class="shot-retry">Reintentar</button>',
     );
     expect(html).toContain(
-      "<p>Falta la captura de este paso. No se encontró <code>screenshots/gone.png</code> al generar esta página.</p>",
+      "<p>Falta la captura: no se encontró <code>screenshots/gone.png</code> al generar esta página.</p>",
     );
     expect(html).toContain("Para capturarla de nuevo, ejecuta ");
     expect(html).toContain('data-kind="comando"');
@@ -87,13 +87,13 @@ describe("a Spanish page", () => {
   it("names the empty states in Spanish", () => {
     const none = flowPageHtml("a/es", [], AT, "", { lang: "es" });
     expect(none).toContain(
-      '<p class="empty">Este flujo aún no tiene pasos. Captúralo con <code>docsxai run</code> y vuelve a ejecutar <code>docsxai render</code>.</p>',
+      '<p class="empty">Este flujo aún no tiene pasos. Captúralo con <code>docsxai run</code> y ejecuta <code>docsxai render</code>.</p>',
     );
     expect(indexHtml([], AT, "", "es")).toContain(
       '<p class="empty">Aún no hay flujos. Ejecuta <code>docsxai run</code> y después <code>docsxai render</code>.</p>',
     );
     const unsafe = stepHtml(step({ id: "../x", screenshot: null, unsafe: true }), 1, "a", "es");
-    expect(unsafe).toContain("El nombre de este paso no se puede usar como nombre de archivo");
+    expect(unsafe).toContain("El nombre del paso no sirve como nombre de archivo");
   });
 
   it("counts steps and annotations with Spanish plurals on the index", () => {
@@ -118,7 +118,7 @@ describe("a Spanish page", () => {
     expect(copyAnnouncement("done", "ID del paso", "pay", es)).toBe(
       "Copiado al portapapeles: ID del paso pay.",
     );
-    expect(copyAnnouncement("fallback", "ID del paso", "pay", es)).toContain("pulsa Ctrl+C");
+    expect(copyAnnouncement("fallback", "ID del paso", "pay", es)).toContain("Pulsa Ctrl+C");
     expect(copyAnnouncement("idle", "ID del paso", "pay", es)).toBe("");
     expect(stepAnnouncement(1, 5, "open-sidebar", es)).toBe("Paso 2 de 5: open-sidebar");
   });
@@ -169,7 +169,7 @@ describe("English output", () => {
       '<footer class="meta site-footer">Rendered by <span class="sd-id">@docsxai/viewer 1.2.3</span>. <button',
     );
     expect(html).toContain(
-      '<div class="shot-missing" role="status"><p>No screenshot for this step. <code>screenshots/gone.png</code> was not found when this page was built.</p><p>Capture it again with <span class="sd-copyable"><code class="sd-id">docsxai run &lt;workspace&gt; --flow checkout --start-from gone</code> ',
+      '<div class="shot-missing" role="status"><p>Missing screenshot: <code>screenshots/gone.png</code> was not found when this page was built.</p><p>Capture it again with <span class="sd-copyable"><code class="sd-id">docsxai run &lt;workspace&gt; --flow checkout --start-from gone</code> ',
     );
     expect(html).toContain(" then run <code>docsxai render &lt;workspace&gt;</code>.</p></div>");
   });
@@ -226,10 +226,10 @@ describe("button width reservation", () => {
 describe("notices", () => {
   it("are English by default and Spanish on request", () => {
     expect(parseAnnotations("{").notices[0]).toMatch(
-      /^annotations\.json could not be parsed, so this page/,
+      /^annotations\.json could not be parsed, so screenshots appear/,
     );
     expect(parseAnnotations("{", "es").notices[0]).toBe(
-      "No se pudo analizar annotations.json, por lo que esta página muestra las capturas sin anotaciones. Corrige el archivo y vuelve a ejecutar docsxai render.",
+      "No se pudo analizar annotations.json, por lo que las capturas se muestran sin anotaciones. Corrige el archivo y ejecuta docsxai render.",
     );
     expect(parseAnnotations("null", "es-ES").notices[0]).toMatch(
       /^annotations\.json no tiene lista de anotaciones, por lo que/,
@@ -240,7 +240,7 @@ describe("notices", () => {
     const two = parseAnnotations(JSON.stringify({ annotations: [rec, {}, 1] }), "es_MX");
     expect(two.notices[0]).toMatch(/^Se omitieron 2 anotaciones:/);
     const en = parseAnnotations(JSON.stringify({ annotations: [{}, {}] }), "fr");
-    expect(en.notices[0]).toMatch(/^2 annotation records were skipped: each needs a step name/);
+    expect(en.notices[0]).toMatch(/^2 annotations skipped: each needs a step name/);
   });
 });
 

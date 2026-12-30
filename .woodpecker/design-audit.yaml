@@ -17,12 +17,12 @@ steps:
     commands:
       - pnpm install --frozen-lockfile --ignore-scripts --store-dir /tmp/pnpm-store
 
-  # Builds the viewer and the docs site, then renders the sample pack into audit-work/.
+  # Builds only the viewer and the docs site (neither depends on other workspace packages), then renders the sample pack into audit-work/.
   - name: build
     image: remotxai-ci:latest
     depends_on: [setup]
     commands:
-      - pnpm build
+      - pnpm --filter @docsxai/viewer --filter @docsxai/website build
       - mkdir -p audit-work
       - node packages/viewer/dist/index.js build examples/ci/sample-repo/docs-workspace/docs audit-work/viewer
 

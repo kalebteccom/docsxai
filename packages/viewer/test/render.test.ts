@@ -125,7 +125,7 @@ describe("buildViewer", () => {
     expect(html).toContain('src="screenshots/open-sidebar.png"');
     // The notice text also sits once in the inlined UI string table, so count the rendered notices.
     expect(
-      html.match(/class="shot-missing"[^>]*>This step's name cannot be used as a file name/g),
+      html.match(/class="shot-missing"[^>]*>Step name cannot be used as a file name/g),
     ).toHaveLength(5);
     expect(html).not.toContain("TOPSECRET");
     expect(html).not.toContain("secret.png");
@@ -407,7 +407,7 @@ describe("buildViewer", () => {
     const outDir = path.join(tmp, "out-missing-shot");
     await buildViewer({ docsDir: path.join(tmp, "docs"), outDir });
     const flowHtml = await fs.readFile(path.join(outDir, "recap-open", "index.html"), "utf8");
-    expect(flowHtml).toContain("No screenshot for this step.");
+    expect(flowHtml).toContain("Missing screenshot:");
     expect(flowHtml).toContain("<code>screenshots/open-sidebar.png</code> was not found");
     expect(flowHtml).toContain(
       'data-copy="docsxai run &lt;workspace&gt; --flow recap-open --start-from open-sidebar"',
@@ -432,9 +432,7 @@ describe("parseAnnotations", () => {
 
   it("reports a file that is not JSON or has no annotations list", () => {
     expect(parseAnnotations("{").notices[0]).toMatch(/could not be parsed/);
-    expect(parseAnnotations("{").notices[0]).toMatch(
-      /Fix the file, then run docsxai render again\.$/,
-    );
+    expect(parseAnnotations("{").notices[0]).toMatch(/Fix the file, then run docsxai render\.$/);
     expect(parseAnnotations("null").notices[0]).toMatch(/no annotations list/);
     expect(parseAnnotations('{"annotations":{}}').notices[0]).toMatch(/no annotations list/);
   });
@@ -446,9 +444,9 @@ describe("parseAnnotations", () => {
     const r = parseAnnotations(text);
     expect(r.records).toEqual([rec]);
     expect(r.notices).toEqual([
-      "4 annotation records were skipped: each needs a step name and copy text. Fix them in annotations.json, then run docsxai render again.",
+      "4 annotations skipped: each needs a step name and copy text. Fix them in annotations.json, then run docsxai render.",
     ]);
     const one = parseAnnotations(JSON.stringify({ annotations: [rec, {}] }));
-    expect(one.notices[0]).toMatch(/^1 annotation record was skipped/);
+    expect(one.notices[0]).toMatch(/^1 annotation skipped:/);
   });
 });

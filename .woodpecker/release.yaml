@@ -45,8 +45,8 @@ steps:
     environment:
       npm_config_workspace_concurrency: "2"
     commands:
-      - bash scripts/gate-slot.sh pnpm typecheck
-      - bash scripts/gate-slot.sh pnpm test
+      # One slot for both checks: releasing between them risks re-queueing behind another pipeline.
+      - bash scripts/gate-slot.sh bash -ec 'pnpm typecheck && pnpm test'
 
   # Needs no credentials. Fails before publish when RELEASE_TAG is missing, is not HEAD, or differs from a package version,
   # or when the package list is not the eleven.
@@ -63,8 +63,8 @@ steps:
       GIT_CONFIG_VALUE_0: "*"
       RELEASE_PUBLISH_MODE: stage
     commands:
-      - bash scripts/gate-slot.sh node scripts/audit-package-contents.mjs
-      - bash scripts/gate-slot.sh bash scripts/release-publish.sh dry-run
+      # One slot for both checks: releasing between them risks re-queueing behind another pipeline.
+      - bash scripts/gate-slot.sh bash -ec 'node scripts/audit-package-contents.mjs && bash scripts/release-publish.sh dry-run'
 
   # Stages each version; it is live only after the owner approves it with 2FA. An auth, token or permission error stops the step
   # before the next package. The script reads the token from NODE_AUTH_TOKEN, never prints it and writes it to no file.

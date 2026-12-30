@@ -306,7 +306,7 @@ describe("rendered viewer pages", () => {
     const flow = await fs.readFile(path.join(outDir, "checkout/index.html"), "utf8");
     expect(flow).toContain('<div class="shot-missing" role="status">');
     const bare = await fs.readFile(path.join(outDir, "bare/index.html"), "utf8");
-    expect(bare).toContain("This flow has no steps yet.");
+    expect(bare).toContain("No steps in this flow yet.");
   });
 
   it("passes on an empty pack", async () => {

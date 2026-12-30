@@ -89,7 +89,7 @@ describe("a flow page with no steps", () => {
     expect(html.match(/<main\b/g)).toHaveLength(1);
     expect(html).toContain('data-copy="empty-flow" data-kind="flow id"');
     expect(html).not.toContain("<section");
-    expect(html).toContain("This flow has no steps yet.");
+    expect(html).toContain("No steps in this flow yet.");
     expect(html).toContain("<code>docsxai run</code>");
     expect(html).toContain("<code>docsxai render</code>");
   });

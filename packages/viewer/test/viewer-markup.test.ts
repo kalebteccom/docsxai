@@ -218,15 +218,13 @@ describe("layout stability", () => {
 describe("empty, error and loading states", () => {
   it("says so when a flow has no steps", () => {
     const html = flowPageHtml("a", [], AT, "");
-    expect(html).toContain('<p class="empty">This flow has no steps yet.');
+    expect(html).toContain('<p class="empty">No steps in this flow yet.');
     expect(html).not.toContain('<section class="step"');
   });
 
   it("shows a placeholder for a step without a screenshot and keeps its caption", () => {
     const html = stepHtml(step({ screenshot: null }), 1);
-    expect(html).toContain(
-      '<div class="shot-missing" role="status"><p>No screenshot for this step.',
-    );
+    expect(html).toContain('<div class="shot-missing" role="status"><p>Missing screenshot:');
     expect(html).toContain('<figcaption class="caption">Click Play</figcaption>');
     expect(html).not.toContain("<img");
     expect(html).not.toContain("shot-error");
@@ -245,7 +243,7 @@ describe("empty, error and loading states", () => {
   it("shows an error state for a step whose id is not a safe file name", () => {
     const html = stepHtml(step({ id: "../x", screenshot: null, anns: [], unsafe: true }), 1);
     expect(html).toContain(
-      '<p class="shot-missing" role="alert">This step\'s name cannot be used as a file name, so its screenshot and write-up were left out. Rename the step in the flow file, then run <code>docsxai run</code> and <code>docsxai render</code> again.</p>',
+      '<p class="shot-missing" role="alert">Step name cannot be used as a file name; screenshot and write-up skipped. Rename it in the flow file, then run <code>docsxai run</code> and <code>docsxai render</code>.</p>',
     );
     expect(html).toContain('<h2 id="step-1-title">../x</h2>');
     expect(html).not.toContain("<img");
@@ -254,7 +252,7 @@ describe("empty, error and loading states", () => {
   it("ships a hidden error line with a Retry button in every screenshot box", () => {
     const html = stepHtml(step(), 1);
     expect(html).toContain(
-      'alt="Screenshot of step open-sidebar"><p class="shot-error" role="alert" hidden><span class="shot-error-msg">The screenshot for step open-sidebar could not be loaded. Check that <code>screenshots/open-sidebar.png</code> is still next to this page, then press Retry.</span> <button type="button" class="shot-retry">Retry</button></p></div>',
+      'alt="Screenshot of step open-sidebar"><p class="shot-error" role="alert" hidden><span class="shot-error-msg">Could not load screenshot for step open-sidebar. Check that <code>screenshots/open-sidebar.png</code> is next to this page, then press Retry.</span> <button type="button" class="shot-retry">Retry</button></p></div>',
     );
   });
 
@@ -328,7 +326,7 @@ describe("copy buttons", () => {
 
   it("announces the copy through the polite live region", () => {
     expect(copyAnnouncement("done", "step id", "pay")).toBe("Copied step id pay to the clipboard.");
-    expect(copyAnnouncement("fallback", "step id", "pay")).toContain("press Ctrl+C");
+    expect(copyAnnouncement("fallback", "step id", "pay")).toContain("Press Ctrl+C");
     expect(flow).toContain('id="sd-live" class="sr-only" aria-live="polite"');
   });
 });
