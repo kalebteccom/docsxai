@@ -42,7 +42,7 @@ Other CI-adjacent files:
 
 **Deliberately NOT done (safety invariant):**
 
-- No step-level `when.path` filter was added to required checks in `.woodpecker/ci.yaml`. Because `ci.yaml` runs on `push` events only (not `pull_request`), Woodpecker evaluates `when.path` against the latest push range rather than the full branch diff against `main`. On a multi-push PR where push 1 breaks TypeScript or tests and push 2 edits a Markdown file, step-level `when.path` would skip the broken check and report green at the head SHA, allowing a broken merge.
+- No step-level `when.path` filter was added to required checks in `.woodpecker/ci.yaml`. Because `ci.yaml` runs on `push` events only (not `pull_request`), Woodpecker evaluates `when.path` against the latest push range instead of the full branch diff against `main`. On a multi-push PR where push 1 breaks TypeScript or tests and push 2 edits a Markdown file, step-level `when.path` would skip the broken check and report green at the head SHA, allowing a broken merge.
 - No workflow-level docs-only skip was added to `ci.yaml`: `main` requires the `ci/woodpecker/push/ci` status check on every PR head SHA, and `pnpm build` also builds and validates the website (`prose-guard.mjs`, `check-agent-surface.mjs`, `check-a11y-surface.mjs`).
 
 **Coverage observation (not changed in this commit):**
