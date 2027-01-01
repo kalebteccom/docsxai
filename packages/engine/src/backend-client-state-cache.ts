@@ -12,6 +12,7 @@
 
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import { API_VERSION, API_VERSION_HEADER, BackendClientError } from "./backend-client-contracts.js";
+import { readJsonBody, requestLimits } from "./backend-client-fetch.js";
 
 export interface CachedStorageState {
   cookies: Array<{
@@ -128,12 +129,19 @@ export class BackendStateCache {
 
   /** Return the cached state for a role if present and not past its expiry; otherwise `null`. */
   async load(role: string, now = Date.now()): Promise<CachedStorageState | null> {
-    const res = await this.doFetch(this.url(role), { headers: this.headers() });
-    if (res.status === 404) return null;
+    const res = await this.doFetch(this.url(role), {
+      headers: this.headers(),
+      ...requestLimits(),
+    });
+    if (res.status === 404) {
+      await res.body?.cancel().catch(() => undefined);
+      return null;
+    }
     if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined);
       throw new BackendClientError(`GET auth-cache(${role}) → ${res.status}`, res.status);
     }
-    const envelope = (await res.json()) as AuthCacheEnvelope;
+    const envelope = await readJsonBody<AuthCacheEnvelope>(`GET auth-cache(${role})`, res);
     const plain = this.decrypt(envelope);
     let entry: { storageState?: CachedStorageState; expiresAt?: number };
     try {
@@ -197,8 +205,10 @@ export class BackendStateCache {
       method: "PUT",
       headers: this.headers({ "content-type": "application/json" }),
       body: JSON.stringify(envelope),
+      ...requestLimits(),
     });
     if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined);
       throw new BackendClientError(`PUT auth-cache(${role}) → ${res.status}`, res.status);
     }
     return { expiresAt, source };
@@ -208,10 +218,13 @@ export class BackendStateCache {
     const res = await this.doFetch(this.url(role), {
       method: "DELETE",
       headers: this.headers(),
+      ...requestLimits(),
     });
     if (!res.ok && res.status !== 404) {
+      await res.body?.cancel().catch(() => undefined);
       throw new BackendClientError(`DELETE auth-cache(${role}) → ${res.status}`, res.status);
     }
+    await res.body?.cancel().catch(() => undefined);
   }
 
   private url(role: string): string {

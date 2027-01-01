@@ -24,4 +24,14 @@ describe("action.yml", () => {
   it("installs the version the caller names", () => {
     assert.match(text, /DOCSXAI_VERSION: \$\{\{ inputs\.version \}\}/);
   });
+  it("pins actions/setup-node to a full commit SHA", () => {
+    assert.match(text, /uses: actions\/setup-node@[0-9a-f]{40}\b/);
+  });
+  it("restricts DOCSXAI_VERSION to safe registry tag/version characters", () => {
+    assert.match(text, /\^\[0-9A-Za-z\._-\]\+\$/);
+  });
+  it("avoids unpinned npx downloads for playwright-core", () => {
+    assert.match(text, /npx --no-install playwright-core/);
+    assert.doesNotMatch(text, /npx playwright-core\b/);
+  });
 });

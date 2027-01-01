@@ -316,14 +316,22 @@ export async function initWorkspace(opts: InitWorkspaceOptions): Promise<InitWor
   return { dir, created, ephemeral };
 }
 
-/** Read `<dir>/.docsxai.json` if present. Returns `null` if absent or unreadable. */
+/** Read `<dir>/.docsxai.json` if present. Returns `null` when absent or invalid; rethrows other read errors. */
 export async function loadWorkspaceConfig(dir: string): Promise<WorkspaceConfig | null> {
+  let text: string;
   try {
-    const text = await fs.readFile(resolveWorkspacePath(dir, WORKSPACE_CONFIG_FILE), "utf8");
-    const parsed = JSON.parse(text) as WorkspaceConfig;
-    if (parsed && parsed.schema === "docsxai/workspace@1") return parsed;
-    return null;
+    text = await fs.readFile(resolveWorkspacePath(dir, WORKSPACE_CONFIG_FILE), "utf8");
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return null;
+    throw e;
+  }
+  let parsed: WorkspaceConfig;
+  try {
+    parsed = JSON.parse(text) as WorkspaceConfig;
   } catch {
     return null;
   }
+  if (parsed && parsed.schema === "docsxai/workspace@1") return parsed;
+  return null;
 }

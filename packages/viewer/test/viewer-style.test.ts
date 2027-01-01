@@ -113,6 +113,13 @@ describe("stylesheet", () => {
   it("shows a visible focus ring on keyboard focus", () => {
     expect(VIEWER_STYLE).toContain(":focus-visible { outline: 3px solid var(--focus);");
   });
+
+  it("hides the skip link with a transform and reveals it on focus", () => {
+    expect(VIEWER_STYLE).toContain("transform: translateY(-200%);");
+    expect(VIEWER_STYLE).toContain(
+      ".skip-link:focus, .skip-link:focus-visible { transform: none; }",
+    );
+  });
 });
 
 describe("scrollbars", () => {

@@ -8,7 +8,14 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { readRegularFile, UnsafeFileError } from "../src/safe-read.js";
+import {
+  readContainedRegularFile,
+  readContainedTextIfPresent,
+  readRegularFile,
+  resolveContainedReal,
+  resolveContainedRegularFile,
+  UnsafeFileError,
+} from "../src/safe-read.js";
 
 const exec = promisify(execFile);
 
@@ -73,4 +80,54 @@ describe("readRegularFile", () => {
     },
     10_000,
   );
+});
+
+describe("contained reads", () => {
+  it("allows a regular file inside root and returns null for missing optional files", async () => {
+    const root = path.join(dir, "root");
+    await fs.mkdir(path.join(root, "sub"), { recursive: true });
+    const file = path.join(root, "sub", "note.txt");
+    await fs.writeFile(file, "hello");
+    expect(await resolveContainedReal(root, file)).toBe(await fs.realpath(file));
+    expect(await resolveContainedRegularFile(root, file)).toBe(await fs.realpath(file));
+    expect((await readContainedRegularFile(root, file, 10)).toString("utf8")).toBe("hello");
+    expect(await readContainedTextIfPresent(root, file)).toBe("hello");
+    const missing = path.join(root, "sub", "missing.txt");
+    expect(await resolveContainedRegularFile(root, missing)).toBeNull();
+    expect(await readContainedTextIfPresent(root, missing)).toBeNull();
+  });
+
+  it("blocks sibling-prefix traversal and symlinked parent directories leaving root", async () => {
+    const root = path.join(dir, "docs");
+    const sibling = path.join(dir, "docs-secret");
+    await fs.mkdir(root, { recursive: true });
+    await fs.mkdir(sibling, { recursive: true });
+    const secret = path.join(sibling, "leak.txt");
+    await fs.writeFile(secret, "secret");
+    await expect(resolveContainedReal(root, secret)).rejects.toThrow(
+      /is outside the allowed directory/,
+    );
+    await expect(readContainedRegularFile(root, secret, 100)).rejects.toThrow(
+      /is outside the allowed directory/,
+    );
+    await fs.symlink(sibling, path.join(root, "linked"), "dir");
+    const escaped = path.join(root, "linked", "leak.txt");
+    await expect(resolveContainedRegularFile(root, escaped)).rejects.toThrow(
+      /is outside the allowed directory/,
+    );
+    await expect(readContainedTextIfPresent(root, escaped)).rejects.toThrow(
+      /is outside the allowed directory/,
+    );
+  });
+
+  it("refuses a leaf symlink even when it points inside root", async () => {
+    const root = path.join(dir, "docs");
+    await fs.mkdir(root, { recursive: true });
+    const real = path.join(root, "real.png");
+    await fs.writeFile(real, "png");
+    const link = path.join(root, "link.png");
+    await fs.symlink(real, link);
+    await expect(resolveContainedRegularFile(root, link)).rejects.toThrow(/is a symlink/);
+    await expect(readContainedRegularFile(root, link, 100)).rejects.toThrow(/is a symlink/);
+  });
 });

@@ -3,6 +3,7 @@
 
 import { spawn } from "node:child_process";
 import * as path from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import { formatViewerBinFailure, resolveViewerBin, resolveWorkspacePath } from "@docsxai/engine";
 import {
   defineTool,
@@ -12,6 +13,16 @@ import {
   type ToolResult,
   WORKSPACE_ARG,
 } from "../shared.js";
+
+const VIEWER_TIMEOUT_MS = 120_000;
+const VIEWER_KILL_GRACE_MS = 5_000;
+const MAX_OUTPUT_CHARS = 64 * 1024;
+
+function appendTail(buf: string, chunk: string): string {
+  if (!chunk) return buf;
+  const next = buf + chunk;
+  return next.length > MAX_OUTPUT_CHARS ? next.slice(-MAX_OUTPUT_CHARS) : next;
+}
 
 export const renderViewerTool = defineTool({
   name: "render_viewer",
@@ -35,20 +46,57 @@ export const renderViewerTool = defineTool({
       const child = spawn(viewerBin.command, [...viewerBin.prefixArgs, "build", docsDir, outDir], {
         stdio: ["ignore", "pipe", "pipe"],
       });
+      const stdoutDecoder = new StringDecoder("utf8");
+      const stderrDecoder = new StringDecoder("utf8");
       let stdout = "";
       let stderr = "";
-      child.stdout.on("data", (d: Buffer) => (stdout += d.toString()));
-      child.stderr.on("data", (d: Buffer) => (stderr += d.toString()));
+      let settled = false;
+      let timedOut = false;
+      let killTimer: NodeJS.Timeout | undefined;
+      const finish = (result: ToolResult): void => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timeoutTimer);
+        clearTimeout(killTimer);
+        resolve(result);
+      };
+      const timeoutTimer = setTimeout(() => {
+        timedOut = true;
+        child.kill("SIGTERM");
+        killTimer = setTimeout(() => {
+          if (!settled) child.kill("SIGKILL");
+        }, VIEWER_KILL_GRACE_MS);
+        killTimer.unref();
+      }, VIEWER_TIMEOUT_MS);
+      timeoutTimer.unref();
+
+      child.stdout.on("data", (d: Buffer) => {
+        stdout = appendTail(stdout, stdoutDecoder.write(d));
+      });
+      child.stderr.on("data", (d: Buffer) => {
+        stderr = appendTail(stderr, stderrDecoder.write(d));
+      });
       child.on("error", (e: NodeJS.ErrnoException) => {
-        resolve(
+        finish(
           e.code === "ENOENT"
             ? fail(formatViewerBinFailure(viewerBin))
             : fail(`viewer failed to launch: ${e.message}`),
         );
       });
       child.on("close", (code) => {
+        stdout = appendTail(stdout, stdoutDecoder.end());
+        stderr = appendTail(stderr, stderrDecoder.end());
+        if (timedOut) {
+          finish(
+            fail(
+              `viewer timed out after ${Math.round(VIEWER_TIMEOUT_MS / 1000)}s`,
+              "reduce the workspace size or inspect docs/ for broken assets, then call render_viewer again.",
+            ),
+          );
+          return;
+        }
         if ((code ?? 1) === 0) {
-          resolve(
+          finish(
             ok({
               workspace: ws,
               outDir,
@@ -58,10 +106,10 @@ export const renderViewerTool = defineTool({
             }),
           );
         } else {
-          resolve(
+          finish(
             fail(
               `viewer exited with code ${code}: ${(stderr || stdout).trim().slice(-2000)}`,
-              "is there a rendered docs/ tree to build from? Run run_flows first.",
+              "Run run_flows first so docs/ has output, then call render_viewer again.",
             ),
           );
         }

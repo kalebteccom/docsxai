@@ -1,8 +1,9 @@
 // Local storageState cache (`.auth/<role>.json`), used by expensive strategies (manual-capture, ui-form, ...).
 
-import { createHash, randomBytes } from "node:crypto";
+import { createHash } from "node:crypto";
 import { promises as fs } from "node:fs";
 import { z } from "zod";
+import { writeOwnerOnlyFile } from "../atomic-write.js";
 import { BackendStateCache, resolveBackendToken } from "../backend-client.js";
 import { type RoleAuth } from "../doc-pack.js";
 import {
@@ -174,17 +175,7 @@ export class LocalStorageStateCache {
     const target = await resolveWorkspacePathReal(this.dir, this.fileName(role));
     // The jar holds live session cookies: a fresh owner-only file renamed over the old one, so an
     // older group-readable copy never holds the new cookies.
-    const tmp = `${target}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
-    try {
-      await fs.writeFile(tmp, JSON.stringify(entry, null, 2) + "\n", {
-        encoding: "utf8",
-        mode: 0o600,
-        flag: "wx",
-      });
-      await fs.rename(tmp, target);
-    } finally {
-      await fs.rm(tmp, { force: true });
-    }
+    await writeOwnerOnlyFile(target, JSON.stringify(entry, null, 2) + "\n");
     return { expiresAt, source };
   }
 

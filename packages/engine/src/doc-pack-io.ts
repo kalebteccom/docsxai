@@ -88,8 +88,9 @@ async function readAnnotations(workspace: string): Promise<AnnotationsPayload | 
     if (text === null) continue;
     try {
       files[`${dir}/annotations.json`] = JSON.parse(text);
-    } catch {
-      // skip unparseable files (push surfaces them in lint output, not here)
+    } catch (e) {
+      const filePath = resolveWorkspacePath(workspace, "docs", dir, "annotations.json");
+      throw new Error(`${filePath}: invalid JSON, ${(e as Error).message}`, { cause: e });
     }
   }
   if (Object.keys(files).length === 0) return null;

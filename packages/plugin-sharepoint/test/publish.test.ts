@@ -583,6 +583,10 @@ describe("sharepoint plugin: manifest and runtime", () => {
 });
 
 describe("sharepoint publisher: graph_base_url", () => {
+  const graphWithCredentials = new URL("https://graph.microsoft.com/v1.0");
+  graphWithCredentials.username = "user";
+  graphWithCredentials.password = "pw";
+
   it.each(GRAPH_HOSTS)("accepts https on %s and trims trailing slashes", (host) => {
     expect(assertGraphBaseUrl(`https://${host}/v1.0//`)).toBe(`https://${host}/v1.0`);
   });
@@ -592,7 +596,7 @@ describe("sharepoint publisher: graph_base_url", () => {
     "https://evil.example.com/v1.0",
     "https://graph.microsoft.com.evil.example.com/v1.0",
     "https://evil.example.com/graph.microsoft.com",
-    "https://user:pw@graph.microsoft.com/v1.0",
+    graphWithCredentials.toString(),
     "https://login.microsoftonline.com/v1.0",
     "ftp://graph.microsoft.com/v1.0",
     "graph.microsoft.com/v1.0",
@@ -1234,7 +1238,10 @@ describe("sharepoint publisher: remote manifest", () => {
     expect(isSharePointUrl("http://contoso.sharepoint.com/x")).toBe(false);
     expect(isSharePointUrl("https://evil.example.com/x")).toBe(false);
     expect(isSharePointUrl("https://sharepoint.com.evil.example.com/x")).toBe(false);
-    expect(isSharePointUrl("https://u:p@contoso.sharepoint.com/x")).toBe(false);
+    const withCredentials = new URL("https://contoso.sharepoint.com/x");
+    withCredentials.username = "u";
+    withCredentials.password = "p";
+    expect(isSharePointUrl(withCredentials.toString())).toBe(false);
     expect(isSharePointUrl("javascript:alert(1)")).toBe(false);
     expect(isSharePointUrl(42)).toBe(false);
   });

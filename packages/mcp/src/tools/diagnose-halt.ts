@@ -123,7 +123,7 @@ export const diagnoseHaltTool = defineTool({
           : "check that the flow-files parse (lint_flows) and retry",
       );
     } finally {
-      if (liveSession) await liveSession.close();
+      if (liveSession) await liveSession.close().catch(() => undefined);
     }
 
     return ok({ workspace: ws, report });

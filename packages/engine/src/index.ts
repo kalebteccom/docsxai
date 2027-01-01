@@ -13,6 +13,7 @@ export * from "./flow-matrix.js";
 export * from "./obstacles.js";
 export * from "./flow-lint.js";
 export * from "./flow-tree.js";
+export { writeFileAtomic } from "./atomic-write.js";
 export * from "./auth.js";
 export * from "./browser-launch-error.js";
 export { describeFsProblem, type FsProblem } from "./cli-messages.js";

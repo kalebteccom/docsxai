@@ -267,6 +267,8 @@ describe("ShotLightbox script", () => {
     dom.fire(img, { type: "click" });
     const d = dom.dialog!;
     const frame = d.children.find((c) => c.className === "docsx-lightbox-frame")!;
+    expect(frame.getAttribute("role")).toBe("region");
+    expect(frame.getAttribute("aria-label")).toBe(img.alt || EN.site.zoomDialog);
     dom.fire(frame.querySelector("img")!, { type: "click" });
     expect(d.open).toBe(true);
     dom.fire(frame, { type: "click" });

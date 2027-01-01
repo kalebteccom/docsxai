@@ -29,6 +29,10 @@ const MAX_ERROR_BYTES = 64 * 1024;
 export const API_TIMEOUT_MS = 30_000;
 /** Deadline of an upload, body read included. */
 export const UPLOAD_TIMEOUT_MS = 120_000;
+/** Retries of a request Graph answered with 429. */
+export const MAX_RETRIES = 5;
+/** Longest a single wait before a retry, whatever `Retry-After` says. */
+export const MAX_RETRY_WAIT_MS = 30_000;
 
 /** SharePoint domains a download URL can be on: the public cloud and the national clouds. */
 export const SHAREPOINT_DOMAINS: readonly string[] = [
@@ -58,6 +62,10 @@ export interface GraphClientOptions {
   apiTimeoutMs?: number;
   /** Deadline of an upload in milliseconds. Default {@link UPLOAD_TIMEOUT_MS}. */
   uploadTimeoutMs?: number;
+  /** Cap of one retry wait after a 429, in ms. Default {@link MAX_RETRY_WAIT_MS}. */
+  maxRetryWaitMs?: number;
+  /** Replaces the timer behind a retry wait. */
+  sleep?: (ms: number) => Promise<void>;
 }
 
 /** True when `raw` carries a query or fragment, including an empty one that `URL` drops. */
@@ -138,6 +146,7 @@ export async function readBoundedText(
 ): Promise<string> {
   const declared = Number(res.headers.get("content-length"));
   if (!truncate && Number.isFinite(declared) && declared > maxBytes) {
+    await res.body?.cancel().catch(() => undefined);
     throw new Error(`sharepoint: response body is over ${maxBytes} bytes`);
   }
   if (!res.body) return "";
@@ -181,6 +190,8 @@ export class GraphClient {
   private readonly apiTimeoutMs: number;
   private readonly uploadTimeoutMs: number;
   private readonly allowLoopbackHttp: boolean;
+  private readonly maxRetryWaitMs: number;
+  private readonly sleep: (ms: number) => Promise<void>;
 
   constructor(
     baseUrl: string,
@@ -194,6 +205,15 @@ export class GraphClient {
     this.allowLoopbackHttp = options.allowLoopbackHttp === true;
     this.apiTimeoutMs = options.apiTimeoutMs ?? API_TIMEOUT_MS;
     this.uploadTimeoutMs = options.uploadTimeoutMs ?? UPLOAD_TIMEOUT_MS;
+    this.maxRetryWaitMs = options.maxRetryWaitMs ?? MAX_RETRY_WAIT_MS;
+    this.sleep = options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+  }
+
+  /** Wait before retry `attempt` (0-based): `Retry-After` seconds, else 1 s doubling, capped. */
+  private retryWait(header: string | null, attempt: number): number {
+    const seconds = header === null || header.trim() === "" ? NaN : Number(header);
+    const ms = Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 : 1000 * 2 ** attempt;
+    return Math.min(ms, this.maxRetryWaitMs);
   }
 
   private itemUrl(itemPath: string): string {
@@ -219,25 +239,33 @@ export class GraphClient {
   private async send(
     method: "GET" | "PUT",
     itemPath: string,
-    signal: AbortSignal,
     timeoutMs: number,
     body?: { data: Uint8Array; contentType: string },
-  ): Promise<Response> {
+  ): Promise<{ res: Response; signal: AbortSignal }> {
     const query = method === "PUT" ? "?@microsoft.graph.conflictBehavior=replace" : "";
-    try {
-      return await fetch(`${this.itemUrl(itemPath)}${query}`, {
-        method,
-        redirect: method === "GET" ? "manual" : "error",
-        signal,
-        headers: {
-          authorization: `Bearer ${this.token}`,
-          accept: "application/json",
-          ...(body ? { "content-type": body.contentType } : {}),
-        },
-        ...(body ? { body: new Blob([body.data], { type: body.contentType }) } : {}),
-      });
-    } catch (e) {
-      throw this.failure(`${method} ${itemPath}`, e, timeoutMs);
+    for (let attempt = 0; ; attempt++) {
+      const signal = AbortSignal.timeout(timeoutMs);
+      let res: Response;
+      try {
+        res = await fetch(`${this.itemUrl(itemPath)}${query}`, {
+          method,
+          redirect: method === "GET" ? "manual" : "error",
+          signal,
+          headers: {
+            authorization: `Bearer ${this.token}`,
+            accept: "application/json",
+            ...(body ? { "content-type": body.contentType } : {}),
+          },
+          ...(body ? { body: new Blob([body.data], { type: body.contentType }) } : {}),
+        });
+      } catch (e) {
+        throw this.failure(`${method} ${itemPath}`, e, timeoutMs);
+      }
+      if (res.status !== 429 || attempt >= MAX_RETRIES) return { res, signal };
+      // Graph rejected the request unprocessed, so repeating a write is safe.
+      const wait = this.retryWait(res.headers.get("retry-after"), attempt);
+      await res.body?.cancel().catch(() => undefined);
+      await this.sleep(wait);
     }
   }
 
@@ -251,7 +279,7 @@ export class GraphClient {
     signal: AbortSignal,
     timeoutMs: number,
   ): Promise<Response> {
-    await redirect.body?.cancel();
+    await redirect.body?.cancel().catch(() => undefined);
     let target = "";
     try {
       target = new URL(redirect.headers.get("location") ?? "", this.baseUrl).toString();
@@ -275,7 +303,7 @@ export class GraphClient {
       throw this.failure(`GET ${itemPath} (download)`, e, timeoutMs);
     }
     if (REDIRECT_STATUSES.has(res.status)) {
-      await res.body?.cancel();
+      await res.body?.cancel().catch(() => undefined);
       throw new Error(`sharepoint: GET ${itemPath} download URL redirected again, refusing`);
     }
     return res;
@@ -311,23 +339,25 @@ export class GraphClient {
    */
   async readText(itemPath: string): Promise<string | null> {
     const timeoutMs = this.apiTimeoutMs;
-    const signal = AbortSignal.timeout(timeoutMs);
-    let res = await this.send("GET", itemPath, signal, timeoutMs);
+    const sent = await this.send("GET", itemPath, timeoutMs);
+    let res = sent.res;
     let followed = false;
     if (REDIRECT_STATUSES.has(res.status)) {
-      res = await this.follow(itemPath, res, signal, timeoutMs);
+      res = await this.follow(itemPath, res, sent.signal, timeoutMs);
       followed = true;
     }
     // A 404 from Graph itself means the file is missing; a 404 from the download URL is an error.
-    if (res.status === 404 && !followed) return null;
+    if (res.status === 404 && !followed) {
+      await res.body?.cancel().catch(() => undefined);
+      return null;
+    }
     if (!res.ok) return this.fail("GET", itemPath, res);
     return this.read(`GET ${itemPath}`, res, MAX_MANIFEST_BYTES);
   }
 
   async upload(itemPath: string, data: Uint8Array, contentType: string): Promise<DriveItem> {
     const timeoutMs = this.uploadTimeoutMs;
-    const signal = AbortSignal.timeout(timeoutMs);
-    const res = await this.send("PUT", itemPath, signal, timeoutMs, { data, contentType });
+    const { res } = await this.send("PUT", itemPath, timeoutMs, { data, contentType });
     if (!res.ok) return this.fail("PUT", itemPath, res);
     const text = await this.read(`PUT ${itemPath}`, res, MAX_JSON_BYTES);
     try {

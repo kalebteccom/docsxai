@@ -26,7 +26,8 @@ export const lintFlowsTool = defineTool({
   description:
     "Check flow-files for problems that make a run halt or a doc drift, without a browser: " +
     "deep `extends` chains, annotation targets that unmount, missing wait timeouts on slow " +
-    "steps, bare data-attribute selectors, and any rules plugins contribute. Use it after " +
+    "steps, bare data-attribute selectors, and (over stdio) any rules plugins contribute. Use " +
+    "it after " +
     "writing or editing a flow and before run_flows. Returns { issues, summary, clean, " +
     "flowsLinted }: each issue has a code, severity, flow, optional stepId, message and suggestion; `clean` is false when any " +
     "error or warning is left. Fails with the available flow names when `flow` does not exist.",
@@ -60,14 +61,18 @@ export const lintFlowsTool = defineTool({
     try {
       const cfg = await readWorkspacePluginsConfig(ws);
       if (cfg.sources.length > 0) {
-        const lock = await readPluginsLock(ws);
-        const registry = await resolvePlugins({
-          workspaceDir: ws,
-          sources: cfg.sources,
-          enabledCapabilities: cfg.capabilities,
-          lock,
-        });
-        extraRules = registry.getLintRules();
+        if (ctx.workspaceRoot) {
+          pluginRuleWarning = "plugin lint rules are not executed over the HTTP transport";
+        } else {
+          const lock = await readPluginsLock(ws);
+          const registry = await resolvePlugins({
+            workspaceDir: ws,
+            sources: cfg.sources,
+            enabledCapabilities: cfg.capabilities,
+            lock,
+          });
+          extraRules = registry.getLintRules();
+        }
       }
     } catch (e) {
       pluginRuleWarning = `plugin lint rules unavailable: ${(e as Error).message}`;

@@ -22,7 +22,7 @@ steps:
       APP_EDITOR_PASS:
         from_secret: app_editor_pass
     commands:
-      - npm install --global docsxai@next
+      - npm install --global --ignore-scripts docsxai@next
       - npx playwright-core install --with-deps chromium
       - docsxai run ./docs-workspace --base-url "$APP_URL" --verify-determinism --format md > determinism-report.md
       - docsxai diff ./docs-workspace --against ./docs-workspace/.baseline --format md --fail-on fail > drift-report.md

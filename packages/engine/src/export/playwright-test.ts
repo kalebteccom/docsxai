@@ -73,11 +73,16 @@ function environmentUse(env: EnvironmentSpec): string[] {
   return ["test.use({", ...entries.map((e) => `  ${e},`), "});", ""];
 }
 
+/** Collapse control characters and line separators so text stays inside a `//` comment line. */
+function singleLineComment(s: string): string {
+  return s.replace(/[\p{Cc}\u2028\u2029]+/gu, " ");
+}
+
 function actionLines(step: Step, ids: Map<string, string>): string[] {
   const target = step.target !== undefined ? locatorExpr(step.target, ids) : null;
   const value = step.value;
   const missing = (what: string): string[] => [
-    `// step "${step.id}": ${step.action} without ${what}, nothing to emit`,
+    `// step "${singleLineComment(step.id)}": ${step.action} without ${what}, nothing to emit`,
   ];
   // A step's `timeout_ms` becomes Playwright's per-call `{ timeout }`; absent, the call is unchanged.
   const callOpts = step.timeout_ms !== undefined ? `{ timeout: ${step.timeout_ms} }` : null;
@@ -186,7 +191,9 @@ function stepLines(step: Step, ids: Map<string, string>): string[] {
     ...(step.wait_for !== undefined ? waitLines(step.wait_for, step, ids) : []),
     ...(step.success !== undefined ? successLines(step.success, ids) : []),
   ];
-  const header = `// step: ${step.id} (${step.action}${step.optional ? ", optional" : ""})`;
+  const header =
+    `// step: ${singleLineComment(step.id)}` +
+    ` (${step.action}${step.optional ? ", optional" : ""})`;
   if (!step.optional) return [header, ...body];
   return [
     header,
@@ -221,7 +228,7 @@ export function exportFlowAsPlaywrightTest(
   const ids = locatorIdentifiers(flow);
 
   const lines: string[] = [
-    `// generated from ${fileName}.flow.yaml. Regenerate, don't hand-edit`,
+    `// generated from ${singleLineComment(fileName)}.flow.yaml. Regenerate, don't hand-edit`,
     `import { expect, test } from "@playwright/test";`,
     "",
   ];

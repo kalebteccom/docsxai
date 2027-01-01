@@ -57,6 +57,12 @@ export function backendFailure(e: unknown, ctx: ToolContext = {}): ToolFail | un
     }
     return fail(message, "check backend_url in .docsxai.json and that the backend is reachable");
   }
+  if (e instanceof DOMException && e.name === "TimeoutError") {
+    return fail(
+      "the backend did not answer in time",
+      "check that the backend is running and reachable, then retry",
+    );
+  }
   if (e instanceof TypeError && /fetch failed/i.test(e.message)) {
     const code = networkCode(e);
     return fail(

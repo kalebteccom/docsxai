@@ -36,9 +36,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with: { node-version: 26 }
-      - run: npm install --global docsxai@next
+      - run: npm install --global --ignore-scripts docsxai@next
       - run: npx playwright-core install --with-deps chromium
       - name: replay the doc pack
         env:
@@ -118,9 +118,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with: { node-version: 26 }
-      - run: npm install --global docsxai@next
+      - run: npm install --global --ignore-scripts docsxai@next
       - run: docsxai render ./docs-workspace
       - name: deploy the viewer
         id: deploy
@@ -150,7 +150,7 @@ refresh-docs:
   rules:
     - if: $CI_PIPELINE_SOURCE == "schedule"
   script:
-    - npm install --global docsxai@next
+    - npm install --global --ignore-scripts docsxai@next
     - npx playwright-core install chromium --with-deps
     - docsxai run ./docs-workspace --base-url "$APP_URL"
     - docsxai render ./docs-workspace
@@ -243,12 +243,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 26
       - name: install docsxai and Chromium
         run: |
-          npm install --global docsxai@next
+          npm install --global --ignore-scripts docsxai@next
           npx playwright-core install --with-deps chromium
       - name: verify determinism
         shell: bash # adds pipefail, so a failing docsxai fails the step despite the tee
@@ -291,7 +291,7 @@ docsxai-nightly-drift:
   rules:
     - if: $CI_PIPELINE_SOURCE == "schedule"
   script:
-    - npm install --global docsxai@next
+    - npm install --global --ignore-scripts docsxai@next
     - npx playwright-core install --with-deps chromium
     - docsxai run ./docs-workspace --base-url "$APP_URL" --verify-determinism --format md > determinism-report.md
     - docsxai diff ./docs-workspace --against ./docs-workspace/.baseline --format md --fail-on fail > drift-report.md
@@ -334,7 +334,7 @@ steps:
       APP_EDITOR_PASS:
         from_secret: app_editor_pass
     commands:
-      - npm install --global docsxai@next
+      - npm install --global --ignore-scripts docsxai@next
       - npx playwright-core install --with-deps chromium
       - docsxai run ./docs-workspace --base-url "$APP_URL" --verify-determinism --format md > determinism-report.md
       - docsxai diff ./docs-workspace --against ./docs-workspace/.baseline --format md --fail-on fail > drift-report.md

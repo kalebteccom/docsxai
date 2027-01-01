@@ -11,12 +11,12 @@ For browser-bridge / discovery-driver concerns, the portable actionability predi
 ## Development setup
 
 ```bash
-corepack enable                                              # provides pnpm 9.x
+corepack enable                                              # provides pnpm 10.x
 pnpm install
 pnpm -C packages/engine exec playwright-core install chromium   # needed for the keystone test + `docsxai run`
 ```
 
-Node 26+. Package manager is pnpm 9.x.
+Node 26+. Package manager is pnpm 10.x (matching `netlify.toml`).
 
 Checks (all must pass before a PR merges, CI runs them):
 
@@ -56,7 +56,7 @@ docs/        runbooks + cross-repo contracts (browser-bridge integration, action
 - **Default to writing no comments.** Only add one when the _why_ is non-obvious: a hidden constraint, a workaround, behavior that would surprise a future reader.
 - **No backwards-compatibility shims** for unused code paths. Delete unused exports cleanly.
 - **No internal tracker IDs in code or comments.** Ticket / plan / round / PR refs (`W-X#`, `Round-N`, ticket numbers) belong in commit/PR bodies, not in source. State the actual reason instead.
-- **No model-provider SDKs** anywhere in `packages/{engine,plugin,backend,viewer,skill}/`. The engine is LLM-agnostic by design; the host agent supplies inference at calibration time. Importing a provider SDK in this repo is a contract violation.
+- **No model-provider SDKs** anywhere in `packages/{engine,plugin,backend,viewer,skill,docsxai,mcp,plugin-*}/`. The engine is LLM-agnostic by design; the host agent supplies inference at calibration time. Importing a provider SDK in this repo is a contract violation.
 
 ## Two-mode architecture (read before editing the runtime)
 
@@ -64,7 +64,7 @@ The engine has two modes: **calibration** (AI-assisted, rare) and **execution** 
 
 - The engine **never** calls a model API. The host agent supplies inference at calibration time; execution has no agent in the loop.
 - `docsxai run` reproduces a doc pack byte-identically from the same flow-file + same target state. The keystone test asserts this against a real browser.
-- Adding model-provider code anywhere in `packages/{engine,plugin,backend,viewer,skill}/` is a contract violation.
+- Adding model-provider code anywhere in `packages/{engine,plugin,backend,viewer,skill,docsxai,mcp,plugin-*}/` is a contract violation.
 
 ## Commits
 

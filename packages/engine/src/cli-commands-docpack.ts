@@ -22,6 +22,7 @@ import {
 import { projectDocPackToAdf, type AdfExportMode } from "./export/adf.js";
 import { exportWorkspaceFlowsAsPlaywrightTests } from "./export/playwright-test.js";
 import { writeFileAtomic } from "./atomic-write.js";
+import { swapBaseline } from "./baseline-swap.js";
 import { runViewerBin } from "./viewer-bin.js";
 import { openInBrowser } from "./open-in-browser.js";
 import { ZipError, zipDocPack } from "./zip.js";
@@ -345,11 +346,14 @@ export async function cmdBaseline(args: string[]): Promise<number> {
   }
 
   let stage = "";
+  let backup = "";
   try {
     // Refresh = replace: a baseline is a derived snapshot, so the previous one is dropped whole
     // rather than merged (a stale leftover file would read as drift). The new snapshot is built
-    // in a staging directory first and swapped in, so a failed copy keeps the previous baseline.
-    stage = path.join(outDir, `.staging-${process.pid}-${randomBytes(4).toString("hex")}`);
+    // in a staging directory first and swapped in via a backup directory so a failure restores
+    // the previous baseline.
+    const runId = `${process.pid}-${randomBytes(4).toString("hex")}`;
+    stage = path.join(outDir, `.staging-${runId}`);
     let copied = 0;
     const flowsDir = resolveWorkspacePath(projectDir, "flows");
     for (const entry of (await fs.readdir(flowsDir).catch(() => [] as string[])).sort()) {
@@ -382,12 +386,10 @@ export async function cmdBaseline(args: string[]): Promise<number> {
       }
     }
 
-    for (const part of ["flows", "docs"]) {
-      await fs.rm(path.join(outDir, part), { recursive: true, force: true });
-      await fs.rename(path.join(stage, part), path.join(outDir, part)).catch((e: unknown) => {
-        if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
-      });
-    }
+    backup = path.join(outDir, `.backup-${runId}`);
+    await swapBaseline(outDir, stage, backup, (dest, kept) => {
+      process.stderr.write(`baseline: could not restore ${dest}; the old copy is in ${kept}\n`);
+    });
 
     process.stdout.write(
       `baseline: snapshotted ${copied} file${copied === 1 ? "" : "s"} to ${outDir}\n`,
@@ -403,7 +405,9 @@ export async function cmdBaseline(args: string[]): Promise<number> {
   } catch (e) {
     // The staging directory is an implementation detail; report the output directory instead.
     const err = e as NodeJS.ErrnoException;
-    if (stage && err.path?.startsWith(stage)) err.path = outDir;
+    if ((stage && err.path?.startsWith(stage)) || (backup && err.path?.startsWith(backup))) {
+      err.path = outDir;
+    }
     process.stderr.write(`baseline: ${describeFsError(e) ?? (e as Error).message}\n`);
     return 1;
   } finally {

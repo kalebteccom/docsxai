@@ -70,7 +70,14 @@ export function createBackendStub(opts: BackendStubOptions = {}): {
   const oauth = new OAuthIssuer(Date.now, { refreshTtlMs: refreshTokenTtlMs(env) });
   const dispatcher =
     opts.dispatcher ??
-    new QueuedDispatcher((job) => new SpawnRunner({ store, env }).executeRun(job).then(() => {}));
+    new QueuedDispatcher((job) => new SpawnRunner({ store, env }).executeRun(job).then(() => {}), {
+      onError: (job, error) => {
+        const msg = error instanceof Error ? error.message : String(error);
+        process.stderr.write(
+          `docsxai-backend: webhook job failed (${job.event} ${job.delivery_id}): ${msg}\n`,
+        );
+      },
+    });
 
   const server = createServer((req, res) => {
     handle(req, res).catch((e) => {
@@ -359,8 +366,20 @@ export function createBackendStub(opts: BackendStubOptions = {}): {
         });
       });
     },
-    close(): Promise<void> {
-      return new Promise((resolve) => server.close(() => resolve()));
+    async close(): Promise<void> {
+      await new Promise<void>((resolve) => {
+        const forceTimer = setTimeout(() => {
+          server.closeAllConnections?.();
+          resolve();
+        }, 5_000);
+        forceTimer.unref?.();
+        server.close(() => {
+          clearTimeout(forceTimer);
+          resolve();
+        });
+        server.closeIdleConnections?.();
+      });
+      await dispatcher.drain?.();
     },
   };
 }

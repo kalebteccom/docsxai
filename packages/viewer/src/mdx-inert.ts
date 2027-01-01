@@ -62,13 +62,14 @@ function inertText(text: string, lineStart: boolean): string {
 
 /** `md` with every MDX `import`/`export`, expression and JSX tag made plain text. */
 export function inertMdx(md: string): string {
+  const src = md.replace(/\r\n?/g, "\n");
   let out = "";
   let at = 0;
-  for (const [start, end] of codeRanges(md)) {
+  for (const [start, end] of codeRanges(src)) {
     if (start < at) continue;
-    out += inertText(md.slice(at, start), at === 0 || md[at - 1] === "\n");
-    out += md.slice(start, end);
+    out += inertText(src.slice(at, start), at === 0 || src[at - 1] === "\n");
+    out += src.slice(start, end);
     at = end;
   }
-  return out + inertText(md.slice(at), at === 0 || md[at - 1] === "\n");
+  return out + inertText(src.slice(at), at === 0 || src[at - 1] === "\n");
 }

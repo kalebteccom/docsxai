@@ -9,7 +9,7 @@ import type { AnnotationRecord } from "./annotations.js";
 import { discoverFlows, parseAnnotations } from "./render.js";
 import { nameList } from "./pack-paths.js";
 import { isSafeFlowName, isSafeStepId, showName } from "./safe-id.js";
-import { readTextIfPresent } from "./safe-read.js";
+import { readContainedTextIfPresent, resolveContainedRegularFile } from "./safe-read.js";
 import { orderSteps } from "./step-order.js";
 
 export interface CaptionItem {
@@ -26,21 +26,6 @@ export interface StepPage {
   burned: boolean;
   items: CaptionItem[];
   md: string | null;
-}
-
-async function readText(p: string): Promise<string | null> {
-  try {
-    return await fs.readFile(p, "utf8");
-  } catch {
-    return null;
-  }
-}
-
-async function isFile(p: string): Promise<boolean> {
-  return fs.stat(p).then(
-    (s) => s.isFile(),
-    () => false,
-  );
 }
 
 /** `<flow>/<variant>` names grouped by flow: the variant ids of each flow that ran a matrix. */
@@ -103,7 +88,7 @@ export async function readStyleVisual(
   docsDir: string,
   warnings: string[],
 ): Promise<Record<string, unknown> | undefined> {
-  const text = await readText(path.join(docsDir, "style.json"));
+  const text = await readContainedTextIfPresent(docsDir, path.join(docsDir, "style.json"));
   if (text === null) return undefined;
   try {
     const style = JSON.parse(text) as { visual?: unknown } | null;
@@ -131,7 +116,7 @@ export async function readSteps(
 ): Promise<StepPage[]> {
   const flowSrc = path.join(docsDir, flow);
   const parsed = parseAnnotations(
-    await readTextIfPresent(path.join(flowSrc, "annotations.json")),
+    await readContainedTextIfPresent(docsDir, path.join(flowSrc, "annotations.json")),
     lang,
   );
   for (const notice of parsed.notices) warnings.push(`flow ${showName(flow)}: ${notice}`);
@@ -150,8 +135,9 @@ export async function readSteps(
     }
     const burnedPath = path.join(flowSrc, "burned", `${id}.png`);
     const cleanPath = path.join(flowSrc, "screenshots", `${id}.png`);
-    const burned = await isFile(burnedPath);
-    const imageSrc = burned ? burnedPath : (await isFile(cleanPath)) ? cleanPath : null;
+    const burnedReal = await resolveContainedRegularFile(docsDir, burnedPath);
+    const imageSrc = burnedReal ?? (await resolveContainedRegularFile(docsDir, cleanPath));
+    const burned = burnedReal !== null;
     if (imageSrc === null) warnings.push(`flow "${flow}" step "${id}": no screenshot`);
     const anns = annsByStep.get(id) ?? [];
     steps.push({
@@ -160,7 +146,7 @@ export async function readSteps(
       asset: "",
       burned,
       items: anns.map((a, i) => ({ n: a.index ?? i + 1, copy: a.copy })),
-      md: await readText(path.join(flowSrc, `${id}.md`)),
+      md: await readContainedTextIfPresent(docsDir, path.join(flowSrc, `${id}.md`)),
     });
   }
   const assets = uniqueSlugs(steps.map((step) => step.id));

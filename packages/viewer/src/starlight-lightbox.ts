@@ -227,6 +227,8 @@ export function shotLightboxAstro(ui: UiStrings): string {
     frame = document.createElement("div");
     frame.className = "docsx-lightbox-frame";
     frame.tabIndex = 0;
+    frame.setAttribute("role", "region");
+    frame.setAttribute("aria-label", ${jsString(ui.site.zoomDialog)});
     big = document.createElement("img");
     big.className = "docsx-lightbox-img";
     big.decoding = "async";
@@ -258,6 +260,7 @@ export function shotLightboxAstro(ui: UiStrings): string {
     if (!dialog) build();
     opener = link;
     big.alt = thumb ? thumb.alt : "";
+    frame.setAttribute("aria-label", big.alt || ${jsString(ui.site.zoomDialog)});
     const w = thumb && (thumb.naturalWidth || Number(thumb.getAttribute("width")));
     const h = thumb && (thumb.naturalHeight || Number(thumb.getAttribute("height")));
     if (w && h) {

@@ -27,7 +27,7 @@ inputs:
 runs:
   using: composite
   steps:
-    - uses: actions/setup-node@v4
+    - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
       with:
         node-version: 26
     - name: Install docsxai
@@ -35,14 +35,22 @@ runs:
       env:
         DOCSXAI_VERSION: ${{ inputs.version }}
       run: |
-        if [[ -z "$DOCSXAI_VERSION" || "$DOCSXAI_VERSION" == -* ]]; then
+        if [[ ! "$DOCSXAI_VERSION" =~ ^[0-9A-Za-z._-]+$ || "$DOCSXAI_VERSION" == -* ]]; then
           echo "::error::Invalid version input" >&2
           exit 2
         fi
         npm install --global --ignore-scripts -- "docsxai@${DOCSXAI_VERSION}"
     - name: Install Chromium
       shell: bash
-      run: npx playwright-core install --with-deps chromium
+      run: |
+        GLOBAL_ROOT="$(npm root -g)"
+        if [ -x "$GLOBAL_ROOT/docsxai/node_modules/.bin/playwright-core" ]; then
+          "$GLOBAL_ROOT/docsxai/node_modules/.bin/playwright-core" install --with-deps chromium
+        elif [ -x "$GLOBAL_ROOT/docsxai/node_modules/@docsxai/engine/node_modules/.bin/playwright-core" ]; then
+          "$GLOBAL_ROOT/docsxai/node_modules/@docsxai/engine/node_modules/.bin/playwright-core" install --with-deps chromium
+        else
+          npx --no-install playwright-core install --with-deps chromium
+        fi
     - name: Replay the flows
       shell: bash
       env:

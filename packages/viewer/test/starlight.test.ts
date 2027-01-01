@@ -451,6 +451,21 @@ describe("emitStarlightSite, step prose and names stay inert", () => {
     expect(mdx).toContain("-\tlist\n\n\t```\n\t{x}\n\t```");
   });
 
+  it("neutralises bare-CR import and export lines", async () => {
+    const md = 'intro\rimport x from "evil"\rexport const y = 1;\r';
+    const ws = await makeWorkspace(proseSpec(md));
+    const out = await outDir();
+    await emitStarlightSite({ workspaceDir: ws, outDir: out });
+    const mdx = await read(out, "src/content/docs/flows/tour.mdx");
+    // The page's own component imports sit above the first step heading; the prose follows it.
+    const heading = mdx.indexOf("## step-1");
+    expect(heading).toBeGreaterThan(-1);
+    const prose = mdx.slice(heading);
+    expect(prose).not.toMatch(/^\s*(import|export)\s/m);
+    expect(prose).toContain('&#105;mport x from "evil"');
+    expect(prose).toContain("&#101;xport const y = 1;");
+  });
+
   it("passes a step id with a double quote as an expression, so it cannot add attributes", async () => {
     const id = 'pay" burned={globalThis.process.exit(1)} x="';
     const ws = await makeWorkspace(proseSpec("Text.", id));
@@ -562,6 +577,10 @@ describe("emitStarlightSite micro-states", () => {
     expect(copy).toContain('if (!btn || btn.getAttribute("aria-busy") === "true") return;');
     expect(copy).toContain('btn.setAttribute("aria-busy", "true");');
     expect(copy.match(/btn\.removeAttribute\("aria-busy"\)/g)).toHaveLength(2);
+    expect(copy).toContain('.docsx-copy[aria-busy="true"] {\n    cursor: progress;\n  }');
+    expect(copy.indexOf("try {")).toBeLessThan(
+      copy.indexOf('btn.setAttribute("aria-busy", "true")'),
+    );
     const shot = await read(out, "src/components/AnnotatedShot.astro");
     // the error line is an overlay inside the image frame, after the zoom link around the image
     expect(shot).toMatch(

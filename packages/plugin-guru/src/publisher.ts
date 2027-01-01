@@ -188,12 +188,16 @@ async function readImages(workspaceDir: string, doc: AdfDocument): Promise<Image
 export function createGuruPublisher(options: GuruPublisherOptions = {}): PublisherPlugin {
   return {
     async publish(ctx: PublisherContext): Promise<PublishResult> {
-      const tokenVar = Object.hasOwn(ctx.secretsEnv, "token")
-        ? ctx.secretsEnv["token"]!
-        : "GURU_USER_TOKEN";
-      const emailVar = Object.hasOwn(ctx.secretsEnv, "email")
-        ? ctx.secretsEnv["email"]!
-        : "GURU_USER_EMAIL";
+      const rawTokenVar = Object.hasOwn(ctx.secretsEnv, "token")
+        ? ctx.secretsEnv["token"]
+        : undefined;
+      const tokenVar =
+        typeof rawTokenVar === "string" && rawTokenVar.length > 0 ? rawTokenVar : "GURU_USER_TOKEN";
+      const rawEmailVar = Object.hasOwn(ctx.secretsEnv, "email")
+        ? ctx.secretsEnv["email"]
+        : undefined;
+      const emailVar =
+        typeof rawEmailVar === "string" && rawEmailVar.length > 0 ? rawEmailVar : "GURU_USER_EMAIL";
       const token = process.env[tokenVar];
       const email = process.env[emailVar];
       if (!token) throw new Error(`guru: missing user token, set ${tokenVar}`);

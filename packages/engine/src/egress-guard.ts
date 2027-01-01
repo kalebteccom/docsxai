@@ -175,11 +175,13 @@ export async function installEgressGuard(
     return detail;
   };
   await context.route(/.*/, async (route) => {
-    if ((await refusal(route.request().url())) === null) return route.continue();
-    return route.abort("blockedbyclient");
+    if ((await refusal(route.request().url())) === null) {
+      return route.continue().catch(() => undefined);
+    }
+    return route.abort("blockedbyclient").catch(() => undefined);
   });
   await context.routeWebSocket(/.*/, async (ws) => {
     if ((await refusal(ws.url())) === null) ws.connectToServer();
-    else await ws.close();
+    else await ws.close().catch(() => undefined);
   });
 }

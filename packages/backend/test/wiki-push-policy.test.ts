@@ -19,6 +19,13 @@ const PUSH_FIXTURE = fs.readFileSync(
   "utf8",
 );
 
+function urlWithCredentials(origin: string, username: string, password: string): string {
+  const u = new URL(origin);
+  u.username = username;
+  u.password = password;
+  return u.href.replace(/\/$/, "");
+}
+
 function job(pluginConfig: Record<string, unknown> = {}): WebhookJob {
   return {
     delivery_id: "d-policy",
@@ -144,7 +151,7 @@ describe("wiki-push base_url allowlist", () => {
   it.each([
     ["https://attacker.example", "not in DOCSX_BACKEND_PUBLISHER_ORIGINS"],
     ["http://acme.atlassian.net", "https"],
-    ["https://user:pw@acme.atlassian.net", "credentials"],
+    [urlWithCredentials("https://acme.atlassian.net", "user", "pw"), "credentials"],
     ["not a url", "not a valid URL"],
   ])("refuses base_url %s before loading the publisher", async (url, reason) => {
     const result = await runStrategy(job({ base_url: url }), run, { env });

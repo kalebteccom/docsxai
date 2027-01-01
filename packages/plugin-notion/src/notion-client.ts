@@ -125,6 +125,7 @@ export async function readBoundedText(
 ): Promise<string> {
   const declared = Number(res.headers.get("content-length"));
   if (!truncate && Number.isFinite(declared) && declared > maxBytes) {
+    await res.body?.cancel().catch(() => undefined);
     throw new Error(`notion: response body is over ${maxBytes} bytes`);
   }
   if (!res.body) return "";
@@ -336,8 +337,10 @@ export class NotionClient {
     }
     if (!res.ok) {
       const text = await this.read(method, label, res, MAX_ERROR_BYTES, true);
+      // Mask before slicing so a token straddling character 500 is never half-shown.
       throw new Error(
-        this.mask(`notion: ${method} ${label} returned HTTP ${res.status}: ${text.slice(0, 500)}`),
+        this.mask(`notion: ${method} ${label} returned HTTP ${res.status}: `) +
+          this.mask(text).slice(0, 500),
       );
     }
     const text = await this.read(method, label, res, MAX_RESPONSE_BYTES);
@@ -422,16 +425,30 @@ export class NotionClient {
    */
   async clearChildren(id: string): Promise<void> {
     const gone = new Set<string>();
+    const seenCursors = new Set<string>();
+    let cursor: string | undefined;
     for (let round = 0; round < MAX_CLEAR_ROUNDS; round++) {
-      const { children } = await this.listChildren(id);
+      const { children, next } = await this.listChildren(id, cursor);
       const fresh = children.filter(
         (c) => !gone.has(c.id) && c.type !== "child_page" && c.type !== "child_database",
       );
-      if (fresh.length === 0) return;
       for (const child of fresh) {
         await this.deleteBlock(child.id);
         gone.add(child.id);
       }
+      if (next === null) return;
+      if (fresh.length > 0) {
+        // Blocks were removed, so restart from the front so offset-based cursors do not skip
+        // shifted items; clear seenCursors because the shrunk list can reuse the same cursor.
+        seenCursors.clear();
+        cursor = undefined;
+        continue;
+      }
+      if (seenCursors.has(next)) {
+        throw new Error(`notion: child listing for ${id} returned a repeated next_cursor`);
+      }
+      seenCursors.add(next);
+      cursor = next;
     }
     throw new Error(
       `notion: page ${id} still has blocks after ${MAX_CLEAR_ROUNDS} rounds of deletes`,

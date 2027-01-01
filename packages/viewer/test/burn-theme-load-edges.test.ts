@@ -170,4 +170,18 @@ describe("a theme font that cannot be used", () => {
       renderBurn({ screenshotBuffer: solidPng(40, 30), annotations: [], options: { theme } }),
     ).rejects.toThrow(/burn\.theme font .*gone\.ttf does not exist/);
   });
+
+  it("refuses fonts behind a symlinked directory leaving the workspace", async () => {
+    const outside = await fs.mkdtemp(path.join(os.tmpdir(), "burn-theme-font-out-"));
+    try {
+      await fs.writeFile(path.join(outside, "brand.ttf"), FONT);
+      await fs.symlink(outside, path.join(ws, "fonts-link"), "dir");
+      await writeConfig({ burn: { theme: { font: "fonts-link/brand.ttf" } } });
+      expect(await messageOf(loadBurnTheme(ws))).toContain("is outside the allowed directory");
+      await writeConfig({ burn: { theme: { font_fallback: ["fonts-link/brand.ttf"] } } });
+      expect(await messageOf(loadBurnTheme(ws))).toContain("is outside the allowed directory");
+    } finally {
+      await fs.rm(outside, { recursive: true, force: true });
+    }
+  });
 });

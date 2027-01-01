@@ -10,7 +10,8 @@
 //   auth-cache/<wsId>/<role>.json
 //   webhook-deliveries.json                   (replay guard: last N delivery ids)
 //
-// Every write is atomic (tmp file + rename in the same directory). Every read goes to disk, no
+// Every write is atomic (tmp file + rename in the same directory), and a read-modify-write holds
+// `.store.lock` (store-lock.ts). Every read goes to disk, no
 // caching layer, so concurrent processes pointed at the same data dir see each other's writes.
 // Every path join is containment-guarded against the data root (URL params feed the segments).
 
@@ -28,6 +29,7 @@ import {
   type WebhookConfig,
   type Workspace,
 } from "./api.js";
+import { withStoreLock } from "./store-lock.js";
 import {
   type BackendStore,
   NotFoundError,
@@ -68,6 +70,11 @@ const ABSENT_CODES = new Set([
 
 const now = () => new Date().toISOString();
 
+/** Errors a Windows rename onto an existing (or open) file raises. */
+const RENAME_BLOCKED = new Set(["EPERM", "EEXIST", "EBUSY", "EACCES"]);
+
+const LOCK_FILE = ".store.lock";
+
 export class FsStore implements BackendStore {
   private readonly root: string;
 
@@ -78,9 +85,11 @@ export class FsStore implements BackendStore {
 
   // --- workspaces ---
   createWorkspace(name: string): Workspace {
-    const ws: Workspace = { id: randomUUID(), name, created_at: now() };
-    this.writeJson(this.resolve("workspaces.json"), [...this.readWorkspaces(), ws]);
-    return ws;
+    return this.withLock(() => {
+      const ws: Workspace = { id: randomUUID(), name, created_at: now() };
+      this.writeJson(this.resolve("workspaces.json"), [...this.readWorkspaces(), ws]);
+      return ws;
+    });
   }
   listWorkspaces(): Workspace[] {
     return this.readWorkspaces();
@@ -116,31 +125,35 @@ export class FsStore implements BackendStore {
     return publicProject(this.projectMeta(wsId, projectId));
   }
   setProjectAppUrl(wsId: string, projectId: string, appUrl: string | null): Project {
-    const meta = this.projectMeta(wsId, projectId);
-    if (appUrl === null) delete meta.app_url;
-    else meta.app_url = appUrl;
-    this.writeJson(this.resolve("projects", projectId, "meta.json"), meta);
-    return publicProject(meta);
+    return this.withLock(() => {
+      const meta = this.projectMeta(wsId, projectId);
+      if (appUrl === null) delete meta.app_url;
+      else meta.app_url = appUrl;
+      this.writeJson(this.resolve("projects", projectId, "meta.json"), meta);
+      return publicProject(meta);
+    });
   }
 
   // --- revisions ---
   createRevision(wsId: string, projectId: string, kind: RevisionKind, author: string): Revision {
-    const meta = this.projectMeta(wsId, projectId);
-    const rev: Revision = {
-      id: randomUUID(),
-      project_id: projectId,
-      parent_revision_id: meta.head_revision_id,
-      kind,
-      author,
-      created_at: now(),
-      artifacts: [],
-      finalized: false,
-    };
-    this.writeJson(this.revisionMetaPath(projectId, rev.id), rev);
-    meta.head_revision_id = rev.id;
-    meta.revision_ids.push(rev.id);
-    this.writeJson(this.resolve("projects", projectId, "meta.json"), meta);
-    return rev;
+    return this.withLock(() => {
+      const meta = this.projectMeta(wsId, projectId);
+      const rev: Revision = {
+        id: randomUUID(),
+        project_id: projectId,
+        parent_revision_id: meta.head_revision_id,
+        kind,
+        author,
+        created_at: now(),
+        artifacts: [],
+        finalized: false,
+      };
+      this.writeJson(this.revisionMetaPath(projectId, rev.id), rev);
+      meta.head_revision_id = rev.id;
+      meta.revision_ids.push(rev.id);
+      this.writeJson(this.resolve("projects", projectId, "meta.json"), meta);
+      return rev;
+    });
   }
   listRevisions(wsId: string, projectId: string): Revision[] {
     const meta = this.projectMeta(wsId, projectId);
@@ -152,12 +165,14 @@ export class FsStore implements BackendStore {
     return this.revisionMeta(wsId, projectId, revId);
   }
   finalizeRevision(wsId: string, projectId: string, revId: string): Revision {
-    const rev = this.revisionMeta(wsId, projectId, revId);
-    if (!rev.finalized) {
-      rev.finalized = true;
-      this.writeJson(this.revisionMetaPath(projectId, rev.id), rev);
-    }
-    return rev;
+    return this.withLock(() => {
+      const rev = this.revisionMeta(wsId, projectId, revId);
+      if (!rev.finalized) {
+        rev.finalized = true;
+        this.writeJson(this.revisionMetaPath(projectId, rev.id), rev);
+      }
+      return rev;
+    });
   }
   putArtifact(
     wsId: string,
@@ -166,17 +181,19 @@ export class FsStore implements BackendStore {
     artifact: RevisionArtifact,
     payload: unknown,
   ): Revision {
-    const rev = this.revisionMeta(wsId, projectId, revId);
-    if (rev.finalized) throw new RevisionFinalizedError(rev.id);
-    this.writeJson(
-      this.resolve("projects", projectId, "revisions", rev.id, "artifacts", `${artifact}.json`),
-      payload,
-    );
-    if (!rev.artifacts.includes(artifact)) {
-      rev.artifacts.push(artifact);
-      this.writeJson(this.revisionMetaPath(projectId, rev.id), rev);
-    }
-    return rev;
+    return this.withLock(() => {
+      const rev = this.revisionMeta(wsId, projectId, revId);
+      if (rev.finalized) throw new RevisionFinalizedError(rev.id);
+      this.writeJson(
+        this.resolve("projects", projectId, "revisions", rev.id, "artifacts", `${artifact}.json`),
+        payload,
+      );
+      if (!rev.artifacts.includes(artifact)) {
+        rev.artifacts.push(artifact);
+        this.writeJson(this.revisionMetaPath(projectId, rev.id), rev);
+      }
+      return rev;
+    });
   }
   getArtifact(wsId: string, projectId: string, revId: string, artifact: RevisionArtifact): unknown {
     const rev = this.revisionMeta(wsId, projectId, revId);
@@ -190,23 +207,25 @@ export class FsStore implements BackendStore {
 
   // --- run history ---
   appendRun(wsId: string, projectId: string, rec: RunInput): RunRecord {
-    const meta = this.projectMeta(wsId, projectId);
-    this.revisionMeta(wsId, projectId, rec.rev, { projectMeta: meta }); // validate it exists
-    const run: RunRecord = {
-      id: randomUUID(),
-      project_id: projectId,
-      revision_id: rec.rev === "head" ? meta.head_revision_id! : rec.rev,
-      ok: rec.ok,
-      duration_ms: rec.duration_ms,
-      summary: rec.summary,
-      created_at: now(),
-    };
-    const runsPath = this.resolve("projects", projectId, "runs.json");
-    this.writeJson(
-      runsPath,
-      [...(this.readJson<RunRecord[]>(runsPath) ?? []), run].slice(-RUN_HISTORY_LIMIT),
-    );
-    return run;
+    return this.withLock(() => {
+      const meta = this.projectMeta(wsId, projectId);
+      this.revisionMeta(wsId, projectId, rec.rev, { projectMeta: meta }); // validate it exists
+      const run: RunRecord = {
+        id: randomUUID(),
+        project_id: projectId,
+        revision_id: rec.rev === "head" ? meta.head_revision_id! : rec.rev,
+        ok: rec.ok,
+        duration_ms: rec.duration_ms,
+        summary: rec.summary,
+        created_at: now(),
+      };
+      const runsPath = this.resolve("projects", projectId, "runs.json");
+      this.writeJson(
+        runsPath,
+        [...(this.readJson<RunRecord[]>(runsPath) ?? []), run].slice(-RUN_HISTORY_LIMIT),
+      );
+      return run;
+    });
   }
   listRuns(wsId: string, projectId: string): RunRecord[] {
     this.projectMeta(wsId, projectId);
@@ -279,12 +298,14 @@ export class FsStore implements BackendStore {
     return null;
   }
   rememberWebhookDelivery(deliveryId: string): boolean {
-    const p = this.resolve("webhook-deliveries.json");
-    const seen = this.readJson<string[]>(p) ?? [];
-    if (seen.includes(deliveryId)) return false;
-    seen.push(deliveryId);
-    this.writeJson(p, seen.slice(-WEBHOOK_DELIVERY_MEMORY));
-    return true;
+    return this.withLock(() => {
+      const p = this.resolve("webhook-deliveries.json");
+      const seen = this.readJson<string[]>(p) ?? [];
+      if (seen.includes(deliveryId)) return false;
+      seen.push(deliveryId);
+      this.writeJson(p, seen.slice(-WEBHOOK_DELIVERY_MEMORY));
+      return true;
+    });
   }
 
   // --- internals ---
@@ -297,15 +318,34 @@ export class FsStore implements BackendStore {
     return resolved;
   }
 
+  /** Serialise a read-modify-write against other processes on the same data dir. */
+  private withLock<T>(fn: () => T): T {
+    return withStoreLock(this.resolve(LOCK_FILE), fn);
+  }
+
   private writeAtomic(target: string, data: Buffer | string): void {
     fs.mkdirSync(path.dirname(target), { recursive: true });
+    const existing = fs.lstatSync(target, { throwIfNoEntry: false });
     const tmp = `${target}.tmp-${randomUUID()}`;
     try {
       fs.writeFileSync(tmp, data, { mode: 0o600 });
-      fs.renameSync(tmp, target);
-    } catch (e) {
-      fs.rmSync(tmp, { force: true });
-      throw e;
+      try {
+        fs.renameSync(tmp, target);
+      } catch (e) {
+        const code = (e as NodeJS.ErrnoException).code ?? "";
+        if (!RENAME_BLOCKED.has(code) || existing?.isSymbolicLink() || existing?.isDirectory()) {
+          throw e;
+        }
+        // `mode` applies to a new file only, so an existing one is narrowed before it is written.
+        if (existing) fs.chmodSync(target, 0o600);
+        fs.writeFileSync(target, data, { mode: 0o600 });
+      }
+    } finally {
+      try {
+        fs.rmSync(tmp, { force: true });
+      } catch {
+        // Cleanup must not mask the original write or rename error.
+      }
     }
   }
 
@@ -337,8 +377,9 @@ export class FsStore implements BackendStore {
     let ids: string[];
     try {
       ids = fs.readdirSync(this.resolve("projects"));
-    } catch {
-      return [];
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "ENOENT") return [];
+      throw e;
     }
     const metas: ProjectMetaFile[] = [];
     for (const id of ids) {

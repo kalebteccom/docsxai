@@ -161,7 +161,7 @@ const EN: UiStrings = {
   shortcuts: {
     summary: "Keyboard shortcuts",
     intro:
-      "Arrow keys and Home/End move between {what}. Keys are ignored while you type in a field or hold Ctrl, Alt or Cmd.",
+      "Arrow keys, j/k and Home/End move between {what}. Keys are ignored while you type in a field (except Esc, which still hides an open call-out) or hold Ctrl, Alt or Cmd.",
     whatSteps: "steps",
     whatFlows: "flows",
     or: " or ",
@@ -272,7 +272,7 @@ const ES: UiStrings = {
   shortcuts: {
     summary: "Atajos de teclado",
     intro:
-      "Las flechas e Inicio/Fin permiten moverse entre {what}. Las teclas se ignoran al escribir en un campo o con Ctrl, Alt o Cmd pulsadas.",
+      "Las flechas, j/k e Inicio/Fin permiten moverse entre {what}. Las teclas se ignoran al escribir en un campo (salvo Esc, que sigue ocultando la anotación abierta) o con Ctrl, Alt o Cmd pulsadas.",
     whatSteps: "pasos",
     whatFlows: "flujos",
     or: " o ",

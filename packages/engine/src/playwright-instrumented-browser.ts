@@ -92,6 +92,7 @@ export class PlaywrightInstrumentedBrowser implements InstrumentedBrowser {
   private persistent = false;
   private captured: Promise<void> = Promise.resolve();
   private resolveCaptured: () => void = () => {};
+  private rejectCaptureWait: ((err: Error) => void) | undefined;
 
   constructor(private readonly opts: PlaywrightInstrumentedBrowserOptions = {}) {}
 
@@ -170,12 +171,36 @@ export class PlaywrightInstrumentedBrowser implements InstrumentedBrowser {
   }
 
   async waitForCapture(trigger: CaptureTrigger): Promise<void> {
-    if (!this.context || !this.page)
-      throw new Error("open() must be called before waitForCapture()");
+    const context = this.context;
+    const page = this.page;
+    const browser = this.browser;
+    if (!context || !page) throw new Error("open() must be called before waitForCapture()");
     const script = helperScript(trigger);
-    await this.context.addInitScript(script); // future documents (incl. post-SSO-redirect)
-    await this.page.evaluate(script).catch(() => undefined); // the already-loaded document too
-    await this.captured;
+    await context.addInitScript(script); // future documents (incl. post-SSO-redirect)
+    await page.evaluate(script).catch(() => undefined); // the already-loaded document too
+    let cleanup = () => {};
+    const aborted = new Promise<never>((_resolve, reject) => {
+      const onDisconnect = () => {
+        reject(new Error("browser disconnected before capture completed"));
+      };
+      const onContextClose = () => {
+        reject(new Error("browser context closed before capture completed"));
+      };
+      this.rejectCaptureWait = reject;
+      browser?.on("disconnected", onDisconnect);
+      context.on("close", onContextClose);
+      cleanup = () => {
+        browser?.off("disconnected", onDisconnect);
+        context.off("close", onContextClose);
+        if (this.rejectCaptureWait === reject) this.rejectCaptureWait = undefined;
+      };
+      if (browser && !browser.isConnected()) onDisconnect();
+    });
+    try {
+      await Promise.race([this.captured, aborted]);
+    } finally {
+      cleanup();
+    }
   }
 
   async storageState(): Promise<StorageState> {
@@ -228,6 +253,8 @@ export class PlaywrightInstrumentedBrowser implements InstrumentedBrowser {
   }
 
   async close(): Promise<void> {
+    this.rejectCaptureWait?.(new Error("browser closed before capture completed"));
+    this.rejectCaptureWait = undefined;
     if (this.attached) {
       // Don't touch the engineer's Chrome: drop the connection and nothing else (a context this
       // process created goes first). The injected `__docsxai` helper detects the backing binding

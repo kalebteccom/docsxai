@@ -44,7 +44,29 @@ export async function writeFileAtomic(
       await fs.writeFile(target, data, encoding);
     }
   } finally {
-    await fs.rm(tmp, { force: true });
+    await fs.rm(tmp, { force: true }).catch(() => undefined);
+  }
+}
+
+/**
+ * Write a file that holds a secret, readable by its owner only, through a new temp file and a
+ * rename. When the rename is refused (Windows, over an existing file) the old file is narrowed
+ * first and then written: the `mode` of `writeFile` applies to a new file only.
+ */
+export async function writeOwnerOnlyFile(target: string, content: string): Promise<void> {
+  const tmp = siblingTemp(target, "tmp");
+  const options = { encoding: "utf8", mode: 0o600 } as const;
+  try {
+    await fs.writeFile(tmp, content, { ...options, flag: "wx" });
+    try {
+      await fs.rename(tmp, target);
+    } catch (e) {
+      if (!RENAME_BLOCKED.has((e as NodeJS.ErrnoException).code ?? "")) throw e;
+      await fs.chmod(target, 0o600);
+      await fs.writeFile(target, content, options);
+    }
+  } finally {
+    await fs.rm(tmp, { force: true }).catch(() => undefined);
   }
 }
 
@@ -57,6 +79,8 @@ export interface StagedFile {
 interface Staged {
   tmp: string;
   dest: string;
+  data: string | Uint8Array;
+  encoding?: BufferEncoding;
   /** The old file, kept under this name until the whole set is in place. `undefined` for a new file. */
   backup?: string;
   swapped: boolean;
@@ -90,8 +114,8 @@ export async function writeFilesTransactional(files: StagedFile[]): Promise<void
   const createdDirs: string[] = [];
   const cleanup = async (): Promise<void> => {
     for (const s of staged) {
-      await fs.rm(s.tmp, { force: true });
-      if (s.backup) await fs.rm(s.backup, { force: true });
+      await fs.rm(s.tmp, { force: true }).catch(() => undefined);
+      if (s.backup) await fs.rm(s.backup, { force: true }).catch(() => undefined);
     }
   };
   try {
@@ -107,14 +131,22 @@ export async function writeFilesTransactional(files: StagedFile[]): Promise<void
       const made = await fs.mkdir(path.dirname(dest), { recursive: true });
       if (made !== undefined) createdDirs.push(made);
       const tmp = siblingTemp(dest, "tmp");
-      staged.push({ tmp, dest, swapped: false });
+      staged.push({
+        tmp,
+        dest,
+        data: f.data,
+        ...(f.encoding !== undefined ? { encoding: f.encoding } : {}),
+        swapped: false,
+      });
       await fs.writeFile(tmp, f.data, f.encoding);
       const old = await fs.stat(dest).catch(() => null);
       if (old?.isFile()) await fs.chmod(tmp, old.mode & 0o7777);
     }
   } catch (e) {
     await cleanup();
-    for (const d of createdDirs) await fs.rm(d, { recursive: true, force: true });
+    for (const d of createdDirs) {
+      await fs.rm(d, { recursive: true, force: true }).catch(() => undefined);
+    }
     throw e;
   }
 
@@ -129,17 +161,47 @@ export async function writeFilesTransactional(files: StagedFile[]): Promise<void
         s.backup = siblingTemp(s.dest, "bak");
         await keepBackup(s.dest, s.backup);
       }
-      await fs.rename(s.tmp, s.dest);
+      try {
+        await fs.rename(s.tmp, s.dest);
+      } catch (renameErr) {
+        if (!RENAME_BLOCKED.has((renameErr as NodeJS.ErrnoException).code ?? "")) throw renameErr;
+        if (s.backup) {
+          // Detach the backup from the hard-linked inode before truncating s.dest in place.
+          const freshBackup = siblingTemp(s.dest, "bak2");
+          try {
+            await fs.copyFile(s.dest, freshBackup);
+          } catch (copyErr) {
+            await fs.rm(freshBackup, { force: true }).catch(() => undefined);
+            throw copyErr;
+          }
+          await fs.rm(s.backup, { force: true }).catch(() => undefined);
+          s.backup = freshBackup;
+        }
+        const oldMode = (await fs.stat(s.dest).catch(() => null))?.mode;
+        s.swapped = true;
+        await fs.writeFile(s.dest, s.data, s.encoding);
+        if (oldMode !== undefined) await fs.chmod(s.dest, oldMode & 0o7777).catch(() => undefined);
+      }
       s.swapped = true;
     }
   } catch (e) {
     for (const s of [...staged].reverse()) {
       if (!s.swapped) continue;
-      if (s.backup) await fs.rename(s.backup, s.dest).catch(() => undefined);
-      else await fs.rm(s.dest, { force: true });
+      if (s.backup) {
+        await fs.rename(s.backup, s.dest).catch(async () => {
+          await fs.copyFile(s.backup!, s.dest).catch(() => {
+            // Neither way back worked: leave the old bytes on disk, `cleanup` skips them.
+            delete s.backup;
+          });
+        });
+      } else {
+        await fs.rm(s.dest, { force: true }).catch(() => undefined);
+      }
     }
     await cleanup();
-    for (const d of createdDirs) await fs.rm(d, { recursive: true, force: true });
+    for (const d of createdDirs) {
+      await fs.rm(d, { recursive: true, force: true }).catch(() => undefined);
+    }
     throw e;
   }
   await cleanup();

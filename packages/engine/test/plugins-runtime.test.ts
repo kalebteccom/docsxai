@@ -49,6 +49,14 @@ describe("resolvePlugins, well-formed plugin", () => {
     expect(records[0]!.statusReason).toBeUndefined();
   });
 
+  it("loads a plugin from a relative path outside the workspace", async () => {
+    const ws = await makeWorkspace();
+    const rel = path.relative(ws, fixturePlugin("multi-kind"));
+    expect(rel.startsWith("..")).toBe(true);
+    const registry = await resolvePlugins({ workspaceDir: ws, sources: [{ path: rel }] });
+    expect(registry.listPlugins().map((p) => p.status)).toEqual(["loaded"]);
+  });
+
   it("auto-prefixes every registered artifact with the namespace", async () => {
     const ws = await makeWorkspace();
     const registry = await resolvePlugins({

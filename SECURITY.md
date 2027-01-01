@@ -11,10 +11,14 @@ will not commit to, and how to report a vulnerability.
 
 ## Supported versions
 
-docsxai is **pre-v1.0**. `0.2.0` is published on npm: the bare
-`docsxai` package (the batteries-included CLI meta-package over
-`@docsxai/engine` + `@docsxai/viewer`) alongside `@docsxai/{engine,viewer,plugin,skill,backend}`
-(see [`RELEASING.md`](RELEASING.md)). The support windows below start at v1.0; until then:
+docsxai is **pre-v1.0**. `0.2.0` is on `latest` and `0.3.0-rc.5` is the
+current prerelease on `next`: the bare `docsxai` meta-package,
+`@docsxai/{engine,viewer,plugin,skill,backend}`,
+`@docsxai/plugin-sharepoint`, and the experimental publisher plugins
+`@docsxai/plugin-{confluence,gitbook,guru,notion}` (see
+[`RELEASING.md`](RELEASING.md)). `@docsxai/mcp` and
+`@docsxai/plugin-starlight` remain repo-only (`private: true`). The support
+windows below start at v1.0; until then:
 
 | Version range              | Support level                                                                                                                                                               |
 | -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -44,7 +48,9 @@ Please include:
 
 - docsxai version (output of `docsxai --version` or the relevant
   package's `package.json`).
-- Component (engine / plugin / backend / viewer / skill).
+- Component (`docsxai` / engine / plugin / backend / viewer / skill / mcp /
+  `plugin-confluence` / `plugin-gitbook` / `plugin-guru` / `plugin-notion` /
+  `plugin-sharepoint`).
 - Node version and OS.
 - Minimal reproduction: a flow-file fragment, the CLI invocation, a
   backend request payload, or a viewer-loadable doc pack.
@@ -98,6 +104,32 @@ Reports against the following are in scope:
   - _Not covered._ On a browser attached over CDP (`--cdp`) the context belongs to the operator's Chrome, so the guard cannot block service workers there; their fetches skip the route. The guard resolves a name and Chromium resolves it again when it connects, so a DNS answer that changes between the two (DNS rebinding) gets through; that window remains. Redirect coverage relies on Chromium reporting each hop to the route handler. A hosted deployment needs an egress firewall or network policy on the host that runs the engine that drops traffic to link-local and private ranges, whatever these switches say.
 - **Plugin manifest trust bypass**: any path through the Claude Code
   plugin that escalates beyond the declared plugin permissions.
+- **Publisher plugin egress and attachment boundaries**: the five published
+  publisher plugins (`@docsxai/plugin-confluence`, `plugin-gitbook`,
+  `plugin-guru`, `plugin-notion`, `plugin-sharepoint`) are the only wiki
+  egress paths in the repo. Each pins outbound requests to its provider host
+  (`*.atlassian.net`, `api.gitbook.com`, `api.getguru.com`, `api.notion.com`,
+  and `graph.microsoft.{com,us,de}` / `microsoftgraph.chinacloudapi.cn` plus
+  `*.sharepoint.{com,us,cn,de}`), requires `https:` (except explicit loopback
+  hosts for local tests), rejects URL userinfo, blocks redirects
+  (`redirect: "error"`; SharePoint `GET` uses `manual` and validates the
+  target), and masks API tokens in error and log output. Attachment and
+  projection reads resolve paths inside the workspace via
+  `resolveWorkspacePathReal` and open regular files only (`O_NOFOLLOW` /
+  `O_NONBLOCK`, rejecting symlinks and FIFOs, enforcing byte caps).
+
+## Cryptography posture
+
+- Encrypted backend auth-cache envelopes (`docsxai/auth-cache@1`) use
+  AES-256-GCM with a 12-byte random IV and a 16-byte authentication tag.
+- Content hashes, plugin-lock digests, PKCE challenges, and stored OAuth
+  token digests use SHA-256. GitHub webhook signatures use HMAC-SHA-256.
+- TOTP codes use HMAC-SHA-1 by default, the algorithm authenticator apps
+  implement, and HMAC-SHA-256 when the strategy asks for it.
+- Comparisons of the backend CI token, the MCP HTTP token, webhook
+  signatures, OAuth state, PKCE verifiers and TOTP codes use
+  `crypto.timingSafeEqual` on fixed-length digests or equal-length buffers.
+  OAuth access and refresh tokens are looked up by their SHA-256 digest.
 
 ## Out of scope
 

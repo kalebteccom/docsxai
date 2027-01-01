@@ -110,7 +110,10 @@ export async function readBoundedText(
 ): Promise<string> {
   const refuse = () => new Error(`gitbook: response body is over ${maxBytes} bytes`);
   const declared = Number(res.headers.get("content-length"));
-  if (!truncate && declared > maxBytes) throw refuse();
+  if (!truncate && Number.isFinite(declared) && declared > maxBytes) {
+    await res.body?.cancel().catch(() => undefined);
+    throw refuse();
+  }
   if (!res.body) return "";
   const reader = res.body.getReader();
   const parts: Uint8Array[] = [];
@@ -269,8 +272,10 @@ export class GitBookClient {
 
   private async fail(method: string, label: string, res: Response): Promise<never> {
     const text = await this.read(method, label, res, MAX_ERROR_BYTES, true);
+    // Mask before slicing so a token straddling character 500 is never half-shown.
     throw new Error(
-      this.mask(`gitbook: ${method} ${label} returned HTTP ${res.status}: ${text.slice(0, 500)}`),
+      this.mask(`gitbook: ${method} ${label} returned HTTP ${res.status}: `) +
+        this.mask(text).slice(0, 500),
     );
   }
 
@@ -308,7 +313,10 @@ export class GitBookClient {
       `/spaces/${encodeURIComponent(spaceId)}/content/page/${encodeURIComponent(pageId)}?format=markdown`,
       label,
     );
-    if (res.status === 404) return null;
+    if (res.status === 404) {
+      await res.body?.cancel().catch(() => undefined);
+      return null;
+    }
     if (!res.ok) return this.fail("GET", label, res);
     const body = await this.json("GET", label, res);
     return isObject(body) && typeof body["markdown"] === "string" ? body["markdown"] : "";

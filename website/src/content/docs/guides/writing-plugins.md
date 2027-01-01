@@ -45,9 +45,10 @@ plugin built for `1.0.0` runs under runtime `1.5.0`; one built for `1.6.0` or
 
 `namespace` is mandatory, kebab-case (`/^[a-z][a-z0-9-]*$/`). Every artifact
 you register is exposed as `<namespace>:<name>` - the runtime adds the
-prefix, you pass bare names. Four namespaces are reserved (`docsxai`,
-`site-docs`, `core`, `plugins`), and if two plugins claim the same namespace,
-**both** are disabled - load order never picks winners.
+prefix, you pass bare names. Six namespaces are reserved (`docsxai`,
+`site-docs`, `core`, `plugins`, `constructor`, `prototype`), and if two
+plugins claim the same namespace, **both** are disabled - load order never
+picks winners.
 
 ## Capabilities
 
@@ -208,7 +209,7 @@ Two optional keys in the workspace's `.docsxai.json` activate plugins:
 }
 ```
 
-`@docsxai/plugin-confluence` is experimental and publishes on the `next` tag. Install it in the workspace with `npm i -D @docsxai/plugin-confluence@next` and wire it as `{ "package": "@docsxai/plugin-confluence" }`, or build it in a checkout (`pnpm -r build`) and wire it by path: `{ "path": "<checkout>/packages/plugin-confluence" }`. The `{ "package": ... }` form resolves only once the package is installed in the workspace.
+`@docsxai/plugin-confluence` is experimental and not on npm yet. Its first release goes to the `next` tag. From then on, install it in the workspace with `npm i -D @docsxai/plugin-confluence@next` and wire it as `{ "package": "@docsxai/plugin-confluence" }`, or build it in a checkout (`pnpm -r build`) and wire it by path: `{ "path": "<checkout>/packages/plugin-confluence" }`. The `{ "package": ... }` form resolves only once the package is installed in the workspace.
 
 Then pin and verify:
 

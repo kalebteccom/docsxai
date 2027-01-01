@@ -163,7 +163,7 @@ describe("English output", () => {
     expect(html).toContain('rel="prev" href="../../a/index.html">Previous flow: a</a>');
     expect(html).toContain('rel="next" href="../../b/index.html">Next flow: b</a>');
     expect(html).toContain(
-      "<summary>Keyboard shortcuts</summary><p>Arrow keys and Home/End move between steps. Keys are ignored while you type in a field or hold Ctrl, Alt or Cmd.</p>",
+      "<summary>Keyboard shortcuts</summary><p>Arrow keys, j/k and Home/End move between steps. Keys are ignored while you type in a field (except Esc, which still hides an open call-out) or hold Ctrl, Alt or Cmd.</p>",
     );
     expect(html).toContain("<summary>Step write-up</summary>");
     expect(html).toContain(

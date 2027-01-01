@@ -19,6 +19,10 @@ export const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
 const MAX_ERROR_BYTES = 64 * 1024;
 /** Maximum attachment listing pages followed per page. */
 export const MAX_ATTACHMENT_PAGES = 50;
+/** Retries of a request Confluence answered with 429. */
+export const MAX_RETRIES = 5;
+/** Longest a single wait before a retry, whatever `Retry-After` says. */
+export const MAX_RETRY_WAIT_MS = 30_000;
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
 const ATLASSIAN_CLOUD_HOST = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+atlassian\.net$/;
@@ -33,6 +37,10 @@ export interface ConfluenceClientOptions {
   timeoutMs?: number;
   /** Timeout of an attachment upload, in ms. Default {@link UPLOAD_TIMEOUT_MS}. */
   uploadTimeoutMs?: number;
+  /** Cap of one retry wait after a 429, in ms. Default {@link MAX_RETRY_WAIT_MS}. */
+  maxRetryWaitMs?: number;
+  /** Replaces the timer behind a retry wait. */
+  sleep?: (ms: number) => Promise<void>;
 }
 
 /** True when `raw` carries a query or fragment, including an empty one that `URL` drops. */
@@ -89,6 +97,7 @@ export async function readBoundedText(
 ): Promise<string> {
   const declared = Number(res.headers.get("content-length"));
   if (!truncate && Number.isFinite(declared) && declared > maxBytes) {
+    await res.body?.cancel().catch(() => undefined);
     throw new Error(`confluence: response body is over ${maxBytes} bytes`);
   }
   if (!res.body) return "";
@@ -163,6 +172,8 @@ export class ConfluenceClient {
   private readonly authHeader: string;
   private readonly timeoutMs: number;
   private readonly uploadTimeoutMs: number;
+  private readonly maxRetryWaitMs: number;
+  private readonly sleep: (ms: number) => Promise<void>;
   constructor(
     baseUrl: string,
     email: string,
@@ -175,6 +186,15 @@ export class ConfluenceClient {
     this.authHeader = `Basic ${Buffer.from(`${email}:${token}`).toString("base64")}`;
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.uploadTimeoutMs = options.uploadTimeoutMs ?? UPLOAD_TIMEOUT_MS;
+    this.maxRetryWaitMs = options.maxRetryWaitMs ?? MAX_RETRY_WAIT_MS;
+    this.sleep = options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+  }
+
+  /** Wait before retry `attempt` (0-based): `Retry-After` seconds, else 1 s doubling, capped. */
+  private retryWait(header: string | null, attempt: number): number {
+    const seconds = header === null || header.trim() === "" ? NaN : Number(header);
+    const ms = Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 : 1000 * 2 ** attempt;
+    return Math.min(ms, this.maxRetryWaitMs);
   }
 
   private resolveNextPath(next: string): string {
@@ -214,23 +234,30 @@ export class ConfluenceClient {
   ): Promise<T> {
     const url = `${this.baseUrl}${apiPath}`;
     let res: Response;
-    try {
-      res = await fetch(url, {
-        method,
-        redirect: "error",
-        signal: AbortSignal.timeout(timeoutMs),
-        headers: {
-          authorization: this.authHeader,
-          accept: "application/json",
-          ...(contentType ? { "content-type": contentType } : {}),
-          ...(method !== "GET" ? { "x-atlassian-token": "no-check" } : {}),
-        },
-        ...(body !== undefined ? { body } : {}),
-      });
-    } catch (e) {
-      throw new Error(
-        this.mask(`confluence: ${method} ${apiPath} failed: ${(e as Error).message}`),
-      );
+    for (let attempt = 0; ; attempt++) {
+      try {
+        res = await fetch(url, {
+          method,
+          redirect: "error",
+          signal: AbortSignal.timeout(timeoutMs),
+          headers: {
+            authorization: this.authHeader,
+            accept: "application/json",
+            ...(contentType ? { "content-type": contentType } : {}),
+            ...(method !== "GET" ? { "x-atlassian-token": "no-check" } : {}),
+          },
+          ...(body !== undefined ? { body } : {}),
+        });
+      } catch (e) {
+        throw new Error(
+          this.mask(`confluence: ${method} ${apiPath} failed: ${(e as Error).message}`),
+        );
+      }
+      if (res.status !== 429 || attempt >= MAX_RETRIES) break;
+      // Confluence rejected the request unprocessed, so repeating a write is safe.
+      const wait = this.retryWait(res.headers.get("retry-after"), attempt);
+      await res.body?.cancel().catch(() => undefined);
+      await this.sleep(wait);
     }
     if (!res.ok) {
       let text = "";

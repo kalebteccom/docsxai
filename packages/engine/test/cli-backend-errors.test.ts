@@ -102,6 +102,13 @@ describe("explainBackendFailure", () => {
     expect(text).toContain("backend_workspace_id and backend_project_id");
   });
 
+  it("names a backend that answers too late or with a redirect", () => {
+    const late = new DOMException("aborted due to timeout", "TimeoutError");
+    expect(explainBackendFailure(late, URL_REFUSED)).toContain("(no answer in time)");
+    const moved = new TypeError("fetch failed", { cause: new Error("unexpected redirect") });
+    expect(explainBackendFailure(moved, URL_REFUSED)).toContain("(it answered with a redirect)");
+  });
+
   it("blames the backend for a 5xx", () => {
     const text = explainBackendFailure(new BackendClientError("POST /x", 503), URL_REFUSED)!;
     expect(text).toContain("failed on its side");

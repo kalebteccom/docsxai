@@ -30,7 +30,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync, existsSync } from "node:fs";
 import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { FORBIDDEN_PATTERNS, missingPaths, requiredPaths } from "./package-audit-rules.mjs";
+import { FORBIDDEN_PATTERNS, missingPaths, requiredTarballPaths } from "./package-audit-rules.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, "..");
@@ -96,7 +96,7 @@ function auditTarball(cwd, label, pkg) {
     const files = tarball.files ?? [];
     const missing = missingPaths(
       files.map((f) => f.path ?? ""),
-      requiredPaths(cwd, pkg),
+      requiredTarballPaths(cwd, pkg),
     );
     for (const m of missing) {
       errors.push(

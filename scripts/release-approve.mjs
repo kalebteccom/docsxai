@@ -2,9 +2,9 @@
 // Approve the eleven staged npm versions of one release with the owner's 2FA.
 // See RELEASING.md, "Staged mode". Run by the owner on a machine logged into npm.
 //
-//   node scripts/release-approve.mjs v0.3.0-rc.4                  list + print the commands, change nothing
-//   node scripts/release-approve.mjs v0.3.0-rc.4 --approve        approve, asking for a code per package
-//   node scripts/release-approve.mjs v0.3.0-rc.4 --approve --otp 123456 [--otp 654321 ...]
+//   node scripts/release-approve.mjs v0.3.0-rc.5                  list + print the commands, change nothing
+//   node scripts/release-approve.mjs v0.3.0-rc.5 --approve        approve, asking for a code per package
+//   node scripts/release-approve.mjs v0.3.0-rc.5 --approve --otp 123456 [--otp 654321 ...]
 //
 // The tag comes from the first argument or RELEASE_TAG. The package list and its order are read from
 // scripts/release-publish.sh, so the two cannot drift. The script never reads or prints a token,

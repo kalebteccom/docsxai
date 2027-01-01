@@ -9,16 +9,24 @@ if [ "$#" -eq 0 ]; then
   echo "gate-slot: usage: gate-slot.sh <command> [args...]" >&2
   exit 2
 fi
+if [ -L "$LOCK_DIR" ]; then
+  echo "gate-slot: lock directory $LOCK_DIR must not be a symlink" >&2
+  exit 2
+fi
 if [ ! -d "$LOCK_DIR" ]; then
   echo "gate-slot: lock directory $LOCK_DIR does not exist; create it on the CI host" >&2
   exit 2
 fi
 if [ ! -w "$LOCK_DIR" ]; then
-  echo "gate-slot: $(id -un) cannot write $LOCK_DIR; it must be world-writable" >&2
+  echo "gate-slot: $(id -un) cannot write $LOCK_DIR; it must be writable by all CI container UIDs" >&2
   exit 2
 fi
 
 SLOTS="$DEFAULT_SLOTS"
+if [ -L "$LOCK_DIR/slots" ]; then
+  echo "gate-slot: $LOCK_DIR/slots must not be a symlink" >&2
+  exit 2
+fi
 if [ -r "$LOCK_DIR/slots" ]; then
   SLOTS="$(tr -dc '0-9' < "$LOCK_DIR/slots")"
 fi
@@ -34,7 +42,12 @@ SLOT=""
 WAITED=0
 while [ -z "$SLOT" ]; do
   for i in $(seq 1 "$SLOTS"); do
-    exec 9>>"$LOCK_DIR/slot-$i.lock"
+    lock_file="$LOCK_DIR/slot-$i.lock"
+    if [ -L "$lock_file" ]; then
+      echo "gate-slot: lock file $lock_file must not be a symlink" >&2
+      exit 2
+    fi
+    exec 9>>"$lock_file"
     if flock -n 9; then
       SLOT="$i"
       break
