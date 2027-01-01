@@ -27,6 +27,7 @@ export interface NotionPublishConfig {
 }
 
 function optionalString(raw: Record<string, unknown>, key: string): string | undefined {
+  if (!Object.hasOwn(raw, key)) return undefined;
   const v = raw[key];
   return typeof v === "string" && v.length > 0 ? v : undefined;
 }
@@ -60,7 +61,7 @@ export function parseConfig(
     title_property: property,
     base_url: assertNotionBaseUrl(optionalString(raw, "base_url") ?? DEFAULT_NOTION_URL, options),
     ...(prefix ? { title_prefix: prefix } : {}),
-    ...(raw["force"] === true ? { force: true } : {}),
+    ...(Object.hasOwn(raw, "force") && raw["force"] === true ? { force: true } : {}),
     ...(manifestId ? { manifest_page_id: manifestId } : {}),
   };
 }

@@ -71,7 +71,8 @@ export function storageStateFileName(role: string): string {
 export async function cachedSessionIsCorrupt(dir: string, role: string): Promise<boolean> {
   let text: string;
   try {
-    text = await fs.readFile(new LocalStorageStateCache(dir).filePath(role), "utf8");
+    const target = await resolveWorkspacePathReal(dir, storageStateFileName(role));
+    text = await fs.readFile(target, "utf8");
   } catch {
     return false;
   }
@@ -104,7 +105,8 @@ export class LocalStorageStateCache {
   async load(role: string, now = Date.now()): Promise<StorageState | null> {
     let text: string;
     try {
-      text = await fs.readFile(this.file(role), "utf8");
+      const target = await resolveWorkspacePathReal(this.dir, this.fileName(role));
+      text = await fs.readFile(target, "utf8");
     } catch (e) {
       // A file where `.auth/` should be is a broken workspace, not a missing session.
       if ((e as NodeJS.ErrnoException).code === "ENOTDIR") throw e;
@@ -167,7 +169,7 @@ export class LocalStorageStateCache {
       );
     }
     const entry: CachedState = { storageState: result.storageState, writtenAt: now, expiresAt };
-    await fs.mkdir(resolveWorkspacePath(this.dir), { recursive: true });
+    await fs.mkdir(resolveWorkspacePath(this.dir), { recursive: true, mode: 0o700 });
     // Role names are operator-influenced, resolve with the symlink-aware variant before writing.
     const target = await resolveWorkspacePathReal(this.dir, this.fileName(role));
     // The jar holds live session cookies: a fresh owner-only file renamed over the old one, so an

@@ -60,10 +60,13 @@ if git -C "$top" show-ref --verify --quiet "refs/heads/$branch"; then
   die "branch already exists: $branch"
 fi
 
+case "$from" in
+  "" | -*) die "invalid start point: $from" ;;
+esac
 git -C "$top" fetch --quiet origin
 git -C "$top" rev-parse --verify --quiet "$from^{commit}" >/dev/null || die "unknown start point: $from"
 
-git -C "$top" worktree add -b "$branch" "$path" "$from"
+git -C "$top" worktree add -b "$branch" -- "$path" "$from"
 
 if ! (cd "$path" && pnpm install --offline --frozen-lockfile --ignore-scripts); then
   echo "new-wt: worktree created, but the offline install failed (pnpm store or metadata cache incomplete)." >&2

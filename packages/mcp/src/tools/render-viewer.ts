@@ -46,7 +46,7 @@ export const renderViewerTool = defineTool({
             : fail(`viewer failed to launch: ${e.message}`),
         );
       });
-      child.on("exit", (code) => {
+      child.on("close", (code) => {
         if ((code ?? 1) === 0) {
           resolve(
             ok({

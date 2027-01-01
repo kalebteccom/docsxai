@@ -42,8 +42,10 @@ export function splitText(text: string): string[] {
 }
 
 function safeHref(href: unknown): string | null {
-  const value = typeof href === "string" ? href.trim() : "";
-  return /^(https?:\/\/|mailto:)/i.test(value) && value.length <= MAX_TEXT_CHARS ? value : null;
+  if (typeof href !== "string") return null;
+  const value = href.trim();
+  if (value.length > MAX_TEXT_CHARS || /[\p{Cc}\u2028\u2029]/u.test(value)) return null;
+  return /^(https?:\/\/|mailto:)/i.test(value) ? value : null;
 }
 
 type RichText = Record<string, unknown>;

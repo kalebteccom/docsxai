@@ -13,7 +13,6 @@
 // masked as `<SHAREPOINT_TOKEN>` in every error and log line.
 
 import { createHash } from "node:crypto";
-import { promises as fs } from "node:fs";
 import {
   type AdfAttachment,
   type AdfDocument,
@@ -22,7 +21,6 @@ import {
   type PublisherContext,
   type PublisherPlugin,
   type PublishResult,
-  resolveWorkspacePath,
   resolveWorkspacePathReal,
 } from "@docsxai/engine";
 import {
@@ -46,6 +44,7 @@ import {
 
 export const MANIFEST_FILE = "docsxai-manifest.json";
 const MANIFEST_SCHEMA = "docsxai/sharepoint-manifest@1";
+const MAX_PROJECTION_BYTES = 32 * 1024 * 1024;
 
 export interface SharePointPublishConfig {
   /** Document library id; takes precedence over `site_id`. */
@@ -131,6 +130,7 @@ export function maskToken(token: string): (message: string) => string {
 }
 
 function optionalString(raw: Record<string, unknown>, key: string): string | undefined {
+  if (!Object.hasOwn(raw, key)) return undefined;
   const v = raw[key];
   return typeof v === "string" && v.length > 0 ? v : undefined;
 }
@@ -171,7 +171,7 @@ export function parseConfig(
       options,
     ),
     ...(prefix ? { title_prefix: prefix } : {}),
-    ...(raw["force"] === true ? { force: true } : {}),
+    ...(Object.hasOwn(raw, "force") && raw["force"] === true ? { force: true } : {}),
   };
 }
 
@@ -182,12 +182,18 @@ function isProjection(value: unknown): value is AdfProjection {
 
 async function loadProjection(ctx: PublisherContext): Promise<AdfProjection> {
   if (isProjection(ctx.projection)) return ctx.projection;
-  const p = resolveWorkspacePath(ctx.workspaceDir, ".export", "adf", "projection.json");
-  const text = await fs.readFile(p, "utf8").catch(() => {
-    throw new Error(
-      `sharepoint: no ADF projection, pass one in ctx.projection or run \`docsxai export adf\` first (looked at ${p})`,
-    );
-  });
+  const p = await resolveWorkspacePathReal(ctx.workspaceDir, ".export", "adf", "projection.json");
+  let text: string;
+  try {
+    text = (await readRegularFile(p, MAX_PROJECTION_BYTES)).toString("utf8");
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") {
+      throw new Error(
+        `sharepoint: no ADF projection, pass one in ctx.projection or run \`docsxai export adf\` first (looked at ${p})`,
+      );
+    }
+    throw e;
+  }
   const parsed = JSON.parse(text) as unknown;
   if (!isProjection(parsed)) throw new Error(`sharepoint: ${p} is not an ADF projection`);
   return parsed;
@@ -341,15 +347,17 @@ export function createSharePointPublisher(
 ): PublisherPlugin {
   return {
     async publish(ctx: PublisherContext): Promise<PublishResult> {
-      const tokenVar = ctx.secretsEnv["token"] ?? "SHAREPOINT_TOKEN";
+      const tokenVar = Object.hasOwn(ctx.secretsEnv, "token")
+        ? ctx.secretsEnv["token"]!
+        : "SHAREPOINT_TOKEN";
       const token = process.env[tokenVar];
       if (!token) throw new Error(`sharepoint: missing bearer token, set ${tokenVar}`);
 
       const mask = maskToken(token);
       const log: PluginLogger = {
-        info: (m) => ctx.log.info(mask(m)),
-        warn: (m) => ctx.log.warn(mask(m)),
-        error: (m) => ctx.log.error(mask(m)),
+        info: (m) => ctx.log.info(singleLine(mask(m))),
+        warn: (m) => ctx.log.warn(singleLine(mask(m))),
+        error: (m) => ctx.log.error(singleLine(mask(m))),
       };
 
       try {

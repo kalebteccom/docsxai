@@ -95,7 +95,7 @@ function embeddedIpv4(g: number[]): Ipv4[] {
   const at = (i: number): number => g[i] ?? 0;
   const zeros = (from: number, to: number): boolean => g.slice(from, to).every((n) => n === 0);
   if (zeros(0, 5) && at(5) === 0xffff) return [v4At(g, 6)];
-  if (zeros(0, 6) && at(6) !== 0) return [v4At(g, 6)];
+  if (zeros(0, 6) && (at(6) !== 0 || at(7) > 1)) return [v4At(g, 6)];
   if (at(0) === 0x64 && at(1) === 0xff9b && (zeros(2, 6) || at(2) === 1)) return [v4At(g, 6)];
   if (at(0) === 0x2002) return [v4At(g, 1)];
   if (at(0) === 0x2001 && at(1) === 0) return [v4At(g, 2), v4At(g, 6, 0xffff)];

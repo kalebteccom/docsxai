@@ -67,6 +67,7 @@ import type { AnnotationRecord } from "./annotations.js";
 import { fitAnnotation } from "./burn-fit.js";
 import { readAnnotationList, readDeviceScaleFactor } from "./burn-annotations-file.js";
 import { readTextIfPresent } from "./safe-read.js";
+import { isSafeFlowName, isSafeStepId, showName } from "./safe-id.js";
 
 export { arrowGeometry, type ArrowGeometry };
 export { burnReport } from "./burn-report.js";
@@ -479,6 +480,11 @@ export interface BurnFlowResult {
  * complete drop-in image set for the flow). Steps with annotations but no screenshot warn + skip.
  */
 export async function burnFlow(opts: BurnFlowOptions): Promise<BurnFlowResult> {
+  if (!isSafeFlowName(opts.flow)) {
+    throw new Error(
+      `burnFlow: flow ${showName(opts.flow)} cannot hold "..", ":", "\\" or control characters`,
+    );
+  }
   const warn = opts.warn ?? defaultWarn;
   const flowDir = path.join(opts.docsDir, opts.flow);
   const annPath = path.join(flowDir, "annotations.json");
@@ -505,6 +511,10 @@ export async function burnFlow(opts: BurnFlowOptions): Promise<BurnFlowResult> {
   const burnedSteps = new Set<string>();
   for (const file of shots) {
     const step = file.replace(/\.png$/, "");
+    if (!isSafeStepId(step)) {
+      warn(`burn: step ${showName(step)} has an unsafe file name, skipped`);
+      continue;
+    }
     burnedSteps.add(step);
     const annotations = byStep.get(step) ?? [];
     const dest = path.join(outDir, file);

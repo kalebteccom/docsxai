@@ -122,7 +122,20 @@ if [ -n "$tag" ]; then
   expected="${tag#v}"
 fi
 
-out="${RUNNER_TEMP:-$(mktemp -d)}/tarballs"
+tmp_out=""
+npmrc_dir=""
+cleanup() {
+  if [ -n "$npmrc_dir" ]; then rm -rf "$npmrc_dir"; fi
+  if [ -n "$tmp_out" ]; then rm -rf "$tmp_out"; fi
+}
+trap cleanup EXIT
+
+if [ -n "${RUNNER_TEMP:-}" ]; then
+  out="${RUNNER_TEMP}/tarballs"
+else
+  tmp_out="$(mktemp -d)"
+  out="${tmp_out}/tarballs"
+fi
 mkdir -p "$out"
 
 tarballs=()
@@ -245,7 +258,6 @@ if [ "$mode" = "publish" ] && ! $on_github; then
   [ -n "${NODE_AUTH_TOKEN:-}" ] ||
     fail "NODE_AUTH_TOKEN is empty; the npm_publish_token secret did not reach this step"
   npmrc_dir="$(mktemp -d)"
-  trap 'rm -rf "$npmrc_dir"' EXIT
   # shellcheck disable=SC2016 # literal ${NODE_AUTH_TOKEN}, expanded by npm
   printf '%s\n' '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}' >"$npmrc_dir/npmrc"
   chmod 600 "$npmrc_dir/npmrc"

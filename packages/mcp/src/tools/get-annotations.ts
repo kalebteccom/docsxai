@@ -2,7 +2,11 @@
 
 import { promises as fs } from "node:fs";
 import * as path from "node:path";
-import { AnnotationsFile, resolveWorkspacePath } from "@docsxai/engine";
+import {
+  AnnotationsFile,
+  resolveWorkspacePathReal,
+  WorkspacePathEscapeError,
+} from "@docsxai/engine";
 import { z } from "zod";
 import { defineTool, fail, ok, requireWorkspace, WORKSPACE_ARG } from "../shared.js";
 
@@ -21,8 +25,19 @@ export const getAnnotationsTool = defineTool({
   },
   async handler(args, ctx) {
     const ws = await requireWorkspace(args.workspace, ctx);
-    const p = resolveWorkspacePath(ws, "docs", args.flow, "annotations.json");
     const rel = path.posix.join("docs", args.flow, "annotations.json");
+    let p: string;
+    try {
+      p = await resolveWorkspacePathReal(ws, "docs", args.flow, "annotations.json");
+    } catch (e) {
+      if (e instanceof WorkspacePathEscapeError) {
+        return fail(
+          `flow path "${args.flow}" escapes the workspace root`,
+          "pass a flow name inside the workspace (use list_flows to check)",
+        );
+      }
+      throw e;
+    }
     let text: string;
     try {
       text = await fs.readFile(p, "utf8");

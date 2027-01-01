@@ -87,7 +87,7 @@ describe("a Spanish site", () => {
     expect(copy).toContain("aria-label={`Copiar ${kind} ${value}`}");
     expect(copy).toContain('"Copiado al portapapeles: " + kind + " " + value + "."');
     expect(copy).toContain(
-      '"Portapapeles no disponible. Texto seleccionado: " + kind + ". Pulsa Ctrl+C (Cmd+C en Mac)."',
+      '"Portapapeles no disponible. Texto seleccionado: " + kind + " " + value + ". Pulsa Ctrl+C (Cmd+C en Mac)."',
     );
     expect(copy).toContain("grid-area: 1 / 1;");
     expect(copy).toContain("const COPIED_MS = 1500;");
@@ -151,11 +151,13 @@ describe("English output", () => {
     const copy = tree["src/components/CopyId.astro"]!;
     expect(copy).toContain("aria-label={`Copy ${kind} ${value}`}");
     expect(copy).toContain(
-      '? "Copied " + kind + " " + value + " to the clipboard."\n        : "Clipboard unavailable. The " + kind + " is selected. Press Ctrl+C (Cmd+C on Mac) to copy.",',
+      '? "Copied " + kind + " " + value + " to the clipboard."\n        : "Clipboard unavailable. The " + kind + " " + value + " is selected. Press Ctrl+C (Cmd+C on Mac) to copy.",',
     );
     const shot = tree["src/components/AnnotatedShot.astro"]!;
     expect(shot).toContain("Missing screenshot for step <code>{alt}</code>: file not found");
-    expect(shot).toContain('<CopyId value={command} kind="command" /> then build the site again.');
+    expect(shot).toContain(
+      '<CopyId value={command} kind="command" /> and then build the site again.',
+    );
     expect(shot).toContain('Step id <CopyId value={alt} kind="step id" />');
     expect(shot).toContain('btn.textContent = "Retrying\\u2026";');
     expect(shot).toContain(

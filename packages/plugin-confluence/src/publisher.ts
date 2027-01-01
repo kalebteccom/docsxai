@@ -13,7 +13,6 @@
 // every error and log line this module produces.
 
 import { createHash } from "node:crypto";
-import { promises as fs } from "node:fs";
 import {
   type AdfDoc,
   type AdfNode,
@@ -22,14 +21,26 @@ import {
   type PublisherContext,
   type PublisherPlugin,
   type PublishResult,
-  resolveWorkspacePath,
+  resolveWorkspacePathReal,
 } from "@docsxai/engine";
-import { ConfluenceClient } from "./confluence-client.js";
+import {
+  assertConfluenceBaseUrl,
+  ConfluenceClient,
+  type ConfluenceClientOptions,
+  type ConfluenceUrlOptions,
+} from "./confluence-client.js";
+import { readRegularFile } from "./read-file.js";
+
+/** Options of the publisher itself, not of a publish call. */
+export type ConfluencePublisherOptions = ConfluenceUrlOptions & ConfluenceClientOptions;
 
 // Re-export the provider-neutral REST v2 transport + DTOs so external importers/tests can
 // still reach them through this module's path after the split.
 export {
+  assertConfluenceBaseUrl,
   ConfluenceClient,
+  type ConfluenceClientOptions,
+  type ConfluenceUrlOptions,
   type V2Attachment,
   type V2Page,
   type V2Property,
@@ -53,6 +64,12 @@ export class ConfluencePublishError extends Error {
 
 export const CONTENT_SHA_PROPERTY = "docsxai-content-sha";
 const SHA_COMMENT_PREFIX = "docsxai-sha256:";
+const MAX_PROJECTION_BYTES = 32 * 1024 * 1024;
+
+/** Collapse C0/C1 controls, DEL and Unicode line/paragraph separators into one space. */
+function singleLine(value: string): string {
+  return value.replace(/[\p{Cc}\u2028\u2029]+/gu, " ");
+}
 
 export interface ConfluencePublishConfig {
   /** Site origin, e.g. `https://acme.atlassian.net`. */
@@ -135,25 +152,38 @@ export function patchMediaIds(
 // publish
 // ---------------------------------------------------------------------------
 
-function parseConfig(raw: Record<string, unknown>): ConfluencePublishConfig {
-  const baseUrl = raw["base_url"];
-  const spaceId = raw["space_id"];
+function parsePageMap(raw: unknown): Record<string, string> | undefined {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
+  const out = Object.create(null) as Record<string, string>;
+  for (const [k, v] of Object.entries(raw)) {
+    if (typeof v === "string" && v.length > 0) out[k] = v;
+  }
+  return out;
+}
+
+function parseConfig(
+  raw: Record<string, unknown>,
+  options: ConfluenceUrlOptions = {},
+): ConfluencePublishConfig {
+  const baseUrl = Object.hasOwn(raw, "base_url") ? raw["base_url"] : undefined;
+  const spaceId = Object.hasOwn(raw, "space_id") ? raw["space_id"] : undefined;
   if (typeof baseUrl !== "string" || baseUrl.length === 0) {
     throw new Error('confluence: config.base_url is required (e.g. "https://acme.atlassian.net")');
   }
   if (typeof spaceId !== "string" || spaceId.length === 0) {
     throw new Error("confluence: config.space_id is required");
   }
-  const pageMap = raw["page_map"];
+  const mode = Object.hasOwn(raw, "mode") ? raw["mode"] : undefined;
+  const pageMap = parsePageMap(Object.hasOwn(raw, "page_map") ? raw["page_map"] : undefined);
+  const parentPageId = Object.hasOwn(raw, "parent_page_id") ? raw["parent_page_id"] : undefined;
+  const titlePrefix = Object.hasOwn(raw, "title_prefix") ? raw["title_prefix"] : undefined;
   return {
-    base_url: baseUrl.replace(/\/+$/, ""),
+    base_url: assertConfluenceBaseUrl(baseUrl, options),
     space_id: spaceId,
-    ...(raw["mode"] === "page-tree" || raw["mode"] === "single" ? { mode: raw["mode"] } : {}),
-    ...(pageMap && typeof pageMap === "object"
-      ? { page_map: pageMap as Record<string, string> }
-      : {}),
-    ...(typeof raw["parent_page_id"] === "string" ? { parent_page_id: raw["parent_page_id"] } : {}),
-    ...(typeof raw["title_prefix"] === "string" ? { title_prefix: raw["title_prefix"] } : {}),
+    ...(mode === "page-tree" || mode === "single" ? { mode } : {}),
+    ...(pageMap ? { page_map: pageMap } : {}),
+    ...(typeof parentPageId === "string" ? { parent_page_id: parentPageId } : {}),
+    ...(typeof titlePrefix === "string" ? { title_prefix: titlePrefix } : {}),
   };
 }
 
@@ -169,14 +199,17 @@ function isProjection(value: unknown): value is AdfProjection {
 async function loadProjection(ctx: PublisherContext): Promise<AdfProjection> {
   if (isProjection(ctx.projection)) return ctx.projection;
   // Fall back to the exported artifact (`docsxai export adf` writes it).
-  const p = resolveWorkspacePath(ctx.workspaceDir, ".export", "adf", "projection.json");
+  const p = await resolveWorkspacePathReal(ctx.workspaceDir, ".export", "adf", "projection.json");
   let text: string;
   try {
-    text = await fs.readFile(p, "utf8");
-  } catch {
-    throw new Error(
-      `confluence: no ADF projection: pass one in ctx.projection or run \`docsxai export adf\` first (looked at ${p})`,
-    );
+    text = (await readRegularFile(p, MAX_PROJECTION_BYTES)).toString("utf8");
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") {
+      throw new Error(
+        `confluence: no ADF projection: pass one in ctx.projection or run \`docsxai export adf\` first (looked at ${p})`,
+      );
+    }
+    throw e;
   }
   const parsed = JSON.parse(text) as unknown;
   if (!isProjection(parsed)) throw new Error(`confluence: ${p} is not an ADF projection`);
@@ -198,6 +231,29 @@ function contentShaOf(
   );
 }
 
+interface ResolvedAttachment {
+  fileName: string;
+  data: Buffer;
+  sha256: string;
+}
+
+/** Reads every attachment from inside the workspace and hashes the bytes actually read. */
+async function readAttachments(
+  workspaceDir: string,
+  attachments: Array<{ fileName: string; sourcePath: string }>,
+): Promise<ResolvedAttachment[]> {
+  const resolved: ResolvedAttachment[] = [];
+  for (const att of attachments) {
+    // The projection can come from a caller, so the path is held inside the workspace and the
+    // hash is taken from the bytes read, not from `att.sha256`.
+    const data = await readRegularFile(
+      await resolveWorkspacePathReal(workspaceDir, att.sourcePath),
+    );
+    resolved.push({ fileName: att.fileName, data, sha256: sha256Hex(data) });
+  }
+  return resolved;
+}
+
 interface PublishOneResult {
   page: { id: string; url?: string; action: "created" | "updated" | "unchanged"; section: string };
 }
@@ -206,17 +262,23 @@ async function publishDocument(opts: {
   client: ConfluenceClient;
   config: ConfluencePublishConfig;
   log: PluginLogger;
+  workspaceDir: string;
   section: string;
   title: string;
   adf: AdfDoc;
   attachments: Array<{ fileName: string; sourcePath: string; sha256: string }>;
   parentId?: string;
 }): Promise<PublishOneResult> {
-  const { client, config, log, section, title, adf, attachments } = opts;
+  const { client, config, log, workspaceDir, section, title, adf } = opts;
+  const attachments = await readAttachments(workspaceDir, opts.attachments);
   const contentSha = contentShaOf(title, adf, attachments);
-  const knownId = config.page_map?.[section];
+  const knownId =
+    config.page_map && Object.hasOwn(config.page_map, section)
+      ? config.page_map[section]
+      : undefined;
 
-  const pageUrl = (id: string) => `${config.base_url}/wiki/spaces/${config.space_id}/pages/${id}`;
+  const pageUrl = (id: string) =>
+    `${config.base_url}/wiki/spaces/${encodeURIComponent(config.space_id)}/pages/${encodeURIComponent(id)}`;
 
   if (knownId) {
     const existing = await client.getContentProperty(knownId, CONTENT_SHA_PROPERTY);
@@ -239,7 +301,7 @@ async function publishDocument(opts: {
       const uploaded = await client.uploadAttachment({
         pageId: knownId,
         fileName: att.fileName,
-        data: await fs.readFile(att.sourcePath),
+        data: att.data,
         comment: `${SHA_COMMENT_PREFIX}${att.sha256}`,
         ...(found ? { existingId: found.id } : {}),
       });
@@ -273,7 +335,7 @@ async function publishDocument(opts: {
       const uploaded = await client.uploadAttachment({
         pageId: created.id,
         fileName: att.fileName,
-        data: await fs.readFile(att.sourcePath),
+        data: att.data,
         comment: `${SHA_COMMENT_PREFIX}${att.sha256}`,
       });
       if (uploaded.fileId) fileIdByName.set(att.fileName, uploaded.fileId);
@@ -297,28 +359,34 @@ async function publishDocument(opts: {
   return { page: { id: created.id, url: pageUrl(created.id), action: "created", section } };
 }
 
-export function createConfluencePublisher(): PublisherPlugin {
+export function createConfluencePublisher(
+  options: ConfluencePublisherOptions = {},
+): PublisherPlugin {
   return {
     async publish(ctx: PublisherContext): Promise<PublishResult> {
-      const tokenVar = ctx.secretsEnv["token"] ?? "CONFLUENCE_TOKEN";
-      const emailVar = ctx.secretsEnv["email"] ?? "CONFLUENCE_EMAIL";
+      const tokenVar = Object.hasOwn(ctx.secretsEnv, "token")
+        ? ctx.secretsEnv["token"]!
+        : "CONFLUENCE_TOKEN";
+      const emailVar = Object.hasOwn(ctx.secretsEnv, "email")
+        ? ctx.secretsEnv["email"]!
+        : "CONFLUENCE_EMAIL";
       const token = process.env[tokenVar];
       const email = process.env[emailVar];
       if (!token) throw new Error(`confluence: missing API token: set ${tokenVar}`);
       if (!email) throw new Error(`confluence: missing account email: set ${emailVar}`);
 
-      const mask = makeMasker([token, Buffer.from(`${email}:${token}`).toString("base64")]);
+      const mask = makeMasker([Buffer.from(`${email}:${token}`).toString("base64"), token]);
       const log: PluginLogger = {
-        info: (m) => ctx.log.info(mask(m)),
-        warn: (m) => ctx.log.warn(mask(m)),
-        error: (m) => ctx.log.error(mask(m)),
+        info: (m) => ctx.log.info(singleLine(mask(m))),
+        warn: (m) => ctx.log.warn(singleLine(mask(m))),
+        error: (m) => ctx.log.error(singleLine(mask(m))),
       };
 
       const pages: PublishResult["pages"] = [];
       try {
-        const config = parseConfig(ctx.config);
+        const config = parseConfig(ctx.config, options);
         const projection = await loadProjection(ctx);
-        const client = new ConfluenceClient(config.base_url, email, token, mask);
+        const client = new ConfluenceClient(config.base_url, email, token, mask, options);
 
         const warnings = [...projection.warnings];
         const withTitle = (t: string) => `${config.title_prefix ?? ""}${t}`;
@@ -326,34 +394,40 @@ export function createConfluencePublisher(): PublisherPlugin {
         if (projection.mode === "page-tree") {
           // Parent first ("project" section, or the first document), children nest under it.
           const docs = [...projection.documents];
-          const parentIdx = Math.max(
-            docs.findIndex((d) => d.section === "project"),
-            0,
-          );
-          const [parentDoc] = docs.splice(parentIdx, 1);
-          const parentResult = await publishDocument({
-            client,
-            config,
-            log,
-            section: parentDoc!.section,
-            title: withTitle(parentDoc!.title),
-            adf: parentDoc!.adf,
-            attachments: parentDoc!.attachments,
-            ...(config.parent_page_id ? { parentId: config.parent_page_id } : {}),
-          });
-          pages.push(parentResult.page);
-          for (const doc of docs) {
-            const r = await publishDocument({
-              client,
-              config,
-              log,
-              section: doc.section,
-              title: withTitle(doc.title),
-              adf: doc.adf,
-              attachments: doc.attachments,
-              parentId: parentResult.page.id,
-            });
-            pages.push(r.page);
+          if (docs.length > 0) {
+            const parentIdx = Math.max(
+              docs.findIndex((d) => d.section === "project"),
+              0,
+            );
+            const [parentDoc] = docs.splice(parentIdx, 1);
+            if (parentDoc) {
+              const parentResult = await publishDocument({
+                client,
+                config,
+                log,
+                workspaceDir: ctx.workspaceDir,
+                section: parentDoc.section,
+                title: withTitle(parentDoc.title),
+                adf: parentDoc.adf,
+                attachments: parentDoc.attachments,
+                ...(config.parent_page_id ? { parentId: config.parent_page_id } : {}),
+              });
+              pages.push(parentResult.page);
+              for (const doc of docs) {
+                const r = await publishDocument({
+                  client,
+                  config,
+                  log,
+                  workspaceDir: ctx.workspaceDir,
+                  section: doc.section,
+                  title: withTitle(doc.title),
+                  adf: doc.adf,
+                  attachments: doc.attachments,
+                  parentId: parentResult.page.id,
+                });
+                pages.push(r.page);
+              }
+            }
           }
         } else {
           for (const doc of projection.documents) {
@@ -361,6 +435,7 @@ export function createConfluencePublisher(): PublisherPlugin {
               client,
               config,
               log,
+              workspaceDir: ctx.workspaceDir,
               section: doc.section,
               title: withTitle(doc.title),
               adf: doc.adf,
@@ -378,7 +453,7 @@ export function createConfluencePublisher(): PublisherPlugin {
           warnings,
         };
       } catch (e) {
-        const masked = mask((e as Error).message);
+        const masked = singleLine(mask((e as Error).message));
         const partial: PartialPublish = {
           pages: [...pages, ...(e instanceof ConfluencePublishError ? e.partial.pages : [])],
         };

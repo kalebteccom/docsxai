@@ -1,6 +1,6 @@
 {
   "runtimeApiVersion": "1.0.0",
-  "reservedNamespaces": ["docsxai", "site-docs", "core", "plugins"],
+  "reservedNamespaces": ["docsxai", "site-docs", "core", "plugins", "constructor", "prototype"],
   "kinds": ["publisher", "renderer", "lint-rules", "auth-strategy"],
   "trust": ["kalebtec", "community", "local"],
   "statuses": [

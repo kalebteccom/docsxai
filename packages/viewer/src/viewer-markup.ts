@@ -173,7 +173,11 @@ function shortcutList(flowPage: boolean, ui: UiStrings): string {
   const rows = SHORTCUTS.filter((s) => flowPage || !s.flowPageOnly)
     .map((s) => {
       const keys = s.display.map((k) => `<kbd>${esc(t.keys[k] ?? k)}</kbd>`).join(t.or);
-      return `<div><dt>${keys}</dt><dd>${esc(t.descriptions[s.description] ?? s.description)}</dd></div>`;
+      const label =
+        !flowPage && s.action.kind === "step"
+          ? t.flowDescriptions[s.action.move]
+          : (t.descriptions[s.description] ?? s.description);
+      return `<div><dt>${keys}</dt><dd>${esc(label)}</dd></div>`;
     })
     .join("");
   const what = flowPage ? t.whatSteps : t.whatFlows;

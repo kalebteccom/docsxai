@@ -109,6 +109,9 @@ export async function runStrategy(
 
 // --- pr-comment --------------------------------------------------------------
 
+const SHA_HEX_RE = /^[0-9a-f]{40}$/i;
+const GITHUB_FETCH_TIMEOUT_MS = 30_000;
+
 async function prComment(
   job: WebhookJob,
   run: StrategyRunInfo,
@@ -134,17 +137,17 @@ async function prComment(
   const sha = p.head_commit?.id ?? p.after;
   let url: string;
   let where: string;
-  if (typeof prNumber === "number") {
+  if (typeof prNumber === "number" && Number.isInteger(prNumber) && prNumber > 0) {
     url = `${base}/repos/${job.repo}/issues/${prNumber}/comments`;
     where = `PR #${prNumber}`;
-  } else if (typeof sha === "string" && sha.length > 0) {
+  } else if (typeof sha === "string" && SHA_HEX_RE.test(sha)) {
     url = `${base}/repos/${job.repo}/commits/${sha}/comments`;
     where = `commit ${sha.slice(0, 12)}`;
   } else {
     return {
       strategy: "pr-comment",
       ok: false,
-      detail: "payload has neither pull_request.number nor a head commit sha",
+      detail: "payload has neither a valid pull_request.number nor a valid head commit sha",
     };
   }
   const body = [
@@ -163,6 +166,7 @@ async function prComment(
       "user-agent": "docsxai-backend",
     },
     body: JSON.stringify({ body }),
+    signal: AbortSignal.timeout(GITHUB_FETCH_TIMEOUT_MS),
   });
   return {
     strategy: "pr-comment",
@@ -197,7 +201,8 @@ async function viewerRefresh(
     };
   }
   const indexPath = path.join(outDir, "index.html");
-  if (deps.store && fs.existsSync(indexPath)) {
+  const indexStat = fs.lstatSync(indexPath, { throwIfNoEntry: false });
+  if (deps.store && indexStat?.isFile()) {
     const ref = deps.store.putBlob(fs.readFileSync(indexPath));
     return {
       strategy: "viewer-refresh",
@@ -297,10 +302,13 @@ async function wikiPush(
     secretsEnv: publisherSecretsEnv(env),
     log,
   });
-  const actions = result.pages.reduce<Record<string, number>>((acc, p) => {
-    acc[p.action] = (acc[p.action] ?? 0) + 1;
-    return acc;
-  }, {});
+  const actions = result.pages.reduce<Record<string, number>>(
+    (acc, p) => {
+      acc[p.action] = (acc[p.action] ?? 0) + 1;
+      return acc;
+    },
+    Object.create(null) as Record<string, number>,
+  );
   const actionSummary =
     Object.entries(actions)
       .map(([a, n]) => `${n} ${a}`)

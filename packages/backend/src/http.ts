@@ -147,15 +147,24 @@ export async function readJsonBody(req: IncomingMessage): Promise<unknown> {
   }
 }
 
-export function sendJson(res: ServerResponse, status: number, body: unknown): void {
+export function sendJson(
+  res: ServerResponse,
+  status: number,
+  body: unknown,
+  extraHeaders: Record<string, string> = {},
+): void {
   if (res.headersSent) return;
   const text = JSON.stringify(body, null, 2);
-  res.writeHead(status, { "content-type": "application/json; charset=utf-8" });
+  res.writeHead(status, {
+    "content-type": "application/json; charset=utf-8",
+    "x-content-type-options": "nosniff",
+    ...extraHeaders,
+  });
   res.end(text + "\n");
 }
 
 /** Extract the bearer credential from the Authorization header, or null when absent. */
 export function bearerToken(req: IncomingMessage): string | null {
-  const m = /^Bearer\s+(.+)$/i.exec(req.headers.authorization ?? "");
+  const m = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization ?? "");
   return m ? m[1]! : null;
 }

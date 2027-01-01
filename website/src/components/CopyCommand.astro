@@ -29,9 +29,11 @@ const { command, label, variant = "card" } = Astro.props;
 </div>
 
 <script>
-  // Confirmation lasts 1.5 s. Where the Clipboard API is missing or refuses (an insecure page,
-  // a locked-down webview), the command text is selected and the button says which keys to press.
+  // Confirmation lasts 1.5 s; manual copy fallback stays visible for 5 s. Where the Clipboard API
+  // is missing or refuses (an insecure page, a locked-down webview), the command text is selected
+  // and the button says which keys to press.
   const RESET_MS = 1500;
+  const FALLBACK_MS = 5000;
   const timers = new WeakMap<HTMLElement, number>();
 
   function announce(status: Element | null, text: string): void {
@@ -51,7 +53,10 @@ const { command, label, variant = "card" } = Astro.props;
     selection?.addRange(range);
   }
 
-  const keys = /Mac|iPhone|iPad/.test(navigator.platform) ? "Cmd+C" : "Ctrl+C";
+  const nav = navigator as Navigator & { userAgentData?: { platform?: string } };
+  const platform =
+    ("userAgentData" in nav ? nav.userAgentData?.platform : undefined) || navigator.userAgent || "";
+  const keys = /Mac|iPhone|iPad/i.test(platform) ? "Cmd+C" : "Ctrl+C";
 
   async function onClick(button: HTMLButtonElement): Promise<void> {
     if (button.getAttribute("aria-busy") === "true") return;
@@ -72,14 +77,22 @@ const { command, label, variant = "card" } = Astro.props;
     button.removeAttribute("aria-busy");
 
     button.dataset.state = state;
-    announce(status, state === "copied" ? "Copied to clipboard" : `Press ${keys} to copy`);
+    announce(
+      status,
+      state === "copied"
+        ? "Copied command to clipboard."
+        : `Clipboard unavailable. Command is selected. Press ${keys} to copy.`,
+    );
 
     timers.set(
       button,
-      window.setTimeout(() => {
-        delete button.dataset.state;
-        if (status) status.textContent = "";
-      }, RESET_MS),
+      window.setTimeout(
+        () => {
+          delete button.dataset.state;
+          if (status) status.textContent = "";
+        },
+        state === "copied" ? RESET_MS : FALLBACK_MS,
+      ),
     );
   }
 

@@ -403,7 +403,10 @@ main:has(.docsx-404) > .content-panel {
 .docsx-copy:active {
   background: color-mix(in srgb, var(--sl-color-text-accent) 22%, transparent);
 }
-.docsx-copy:disabled,
+.docsx-copy:disabled {
+  cursor: not-allowed;
+  background: transparent;
+}
 .docsx-copy[aria-busy="true"] {
   cursor: progress;
   background: transparent;
@@ -1334,7 +1337,7 @@ main:has(.docsx-404) > .content-panel {
   flex: 1;
 }
 .docsx-sidebar-llms .ext {
-  opacity: 0.55;
+  opacity: 0.72;
   flex-shrink: 0;
 }
 
@@ -1533,6 +1536,9 @@ main:has(.docsx-404) > .content-panel {
   --sl-color-asides-text-accent: var(--sl-color-text-accent);
   --sl-color-asides-border: var(--sl-color-accent);
   background-color: var(--sl-color-accent-low);
+}
+:root:not([data-theme="light"]) .starlight-aside--note {
+  --sl-color-gray-3: var(--sl-color-gray-2);
 }
 
 /* ---- browxai / docsxai boundary diagram (ecosystem page) ---------------- */

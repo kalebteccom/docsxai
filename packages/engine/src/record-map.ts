@@ -114,7 +114,10 @@ export function mapEvents(events: readonly RecordedEvent[]): MappedFlow {
   for (const event of events) {
     if (event.kind === "navigate") {
       steps.push({
-        id: stepId("open", slug(event.url.replace(/^[a-z]+:\/\/[^/]+/i, "") || "home")),
+        id: stepId(
+          "open",
+          slug(event.url.replace(/^[a-z]+:\/\/[^/]+/i, "").replace(/^\/+|\/+$/g, "") || "home"),
+        ),
         action: "navigate",
         value: event.url,
         wait_for: "load",
@@ -133,11 +136,14 @@ export function mapEvents(events: readonly RecordedEvent[]): MappedFlow {
     const last = steps.at(-1);
     if (event.kind === "fill" && last?.action === "fill" && last.target === named.ref) {
       // Typing arrives as many events on one field; the last value is the one that matters.
+      const secretNote = `step ${last.id}: secret value left empty, supply one`;
       if (event.secret) {
         last.value = "";
-        notes.push(`step ${last.id}: secret value left empty, supply one`);
+        if (!notes.includes(secretNote)) notes.push(secretNote);
       } else {
         last.value = event.value;
+        const stale = notes.indexOf(secretNote);
+        if (stale !== -1) notes.splice(stale, 1);
       }
       continue;
     }

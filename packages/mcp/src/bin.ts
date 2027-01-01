@@ -56,8 +56,10 @@ export function parseBinArgs(argv: string[]): ParsedBinArgs {
       i++;
     } else if (a.startsWith("--token")) {
       throw new Error(TOKEN_HINT);
+    } else if (a.startsWith("--")) {
+      throw new Error(`unknown argument: ${a.split("=")[0]}`);
     } else {
-      throw new Error(`unknown argument: ${a}`);
+      throw new Error("unexpected positional argument");
     }
   }
   return { ...(workspace ? { workspace } : {}), help };

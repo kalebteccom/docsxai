@@ -381,6 +381,9 @@ export async function diffDocPacks(
   const flows: FlowDrift[] = [];
   const aBuilds = new Set<string>();
   const bBuilds = new Set<string>();
+  let comparedCount = 0;
+  let aNamedCount = 0;
+  let bNamedCount = 0;
   for (const name of names) {
     const inA = aFlows.includes(name);
     const inB = bFlows.includes(name);
@@ -406,8 +409,15 @@ export async function diffDocPacks(
     const locators = diffLocators(aFlow, bFlow);
     const aNotes = await loadAnnotations(aDir, name);
     const bNotes = await loadAnnotations(bDir, name);
-    if (aNotes.build !== undefined) aBuilds.add(aNotes.build);
-    if (bNotes.build !== undefined) bBuilds.add(bNotes.build);
+    comparedCount += 1;
+    if (aNotes.build !== undefined) {
+      aNamedCount += 1;
+      aBuilds.add(aNotes.build);
+    }
+    if (bNotes.build !== undefined) {
+      bNamedCount += 1;
+      bBuilds.add(bNotes.build);
+    }
     const annotationsMoved = diffAnnotationPositions(aNotes.records, bNotes.records, tolerance);
     const screenshots = await diffScreenshots(aDir, bDir, name, policy, ignoreRegions);
     const prose = await diffProse(aDir, bDir, name);
@@ -456,7 +466,12 @@ export async function diffDocPacks(
   const [buildA] = aBuilds;
   const [buildB] = bBuilds;
   const buildChange =
-    aBuilds.size === 1 && bBuilds.size === 1 && buildA !== buildB
+    comparedCount > 0 &&
+    aNamedCount === comparedCount &&
+    bNamedCount === comparedCount &&
+    aBuilds.size === 1 &&
+    bBuilds.size === 1 &&
+    buildA !== buildB
       ? { browser_build: { a: buildA!, b: buildB! } }
       : {};
 

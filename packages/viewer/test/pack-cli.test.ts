@@ -108,6 +108,8 @@ describe("argument handling", () => {
     [["d"], /pack --check: --against <pack-dir> is required/],
     [["d", "--against"], /--against needs a value/],
     [["d", "--against", "p", "--threshold", "-1"], /--threshold needs a percentage >= 0/],
+    [["d", "--against", "p", "--threshold", ""], /--threshold needs a percentage >= 0/],
+    [["d", "--against", "p", "--threshold", "   "], /--threshold needs a percentage >= 0/],
     [["d", "--against", "p", "--threshold", "x"], /--threshold needs a percentage >= 0/],
     [["d", "--against", "p", "--out", "o"], /pack --check: unknown flag --out/],
   ])("pack --check %j exits 2 with the usage", async (argv, message) => {

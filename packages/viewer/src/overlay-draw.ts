@@ -78,7 +78,7 @@ function makeHalo(wrap: HTMLElement, label: string): HTMLElement {
     reset();
     wrap.classList.remove("sd-open");
   });
-  halo.addEventListener("mouseleave", reset);
+  wrap.addEventListener("mouseleave", reset);
   return halo;
 }
 

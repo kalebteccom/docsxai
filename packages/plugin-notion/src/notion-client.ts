@@ -180,7 +180,7 @@ function asPage(value: unknown, what: string): NotionPage {
   const rawParent = value["parent"];
   const parentType = isObject(rawParent) ? rawParent["type"] : undefined;
   const parentId =
-    isObject(rawParent) && typeof parentType === "string"
+    isObject(rawParent) && typeof parentType === "string" && Object.hasOwn(rawParent, parentType)
       ? normalizeId(rawParent[parentType])
       : null;
   return {
@@ -209,7 +209,7 @@ function asChild(value: unknown): NotionChild | null {
   const id = isObject(value) ? normalizeId(value["id"]) : null;
   if (!isObject(value) || id === null || typeof value["type"] !== "string") return null;
   const type = value["type"];
-  const body = value[type];
+  const body = Object.hasOwn(value, type) ? value[type] : undefined;
   return {
     id,
     type,
@@ -397,11 +397,16 @@ export class NotionClient {
   /** Every child of a block, up to {@link MAX_LIST_PAGES} pages; `truncated` when there was more. */
   async readChildren(id: string): Promise<{ children: NotionChild[]; truncated: boolean }> {
     const children: NotionChild[] = [];
+    const seen = new Set<string>();
     let cursor: string | undefined;
     for (let page = 0; page < MAX_LIST_PAGES; page++) {
       const batch = await this.listChildren(id, cursor);
       children.push(...batch.children);
       if (batch.next === null) return { children, truncated: false };
+      if (seen.has(batch.next)) {
+        throw new Error(`notion: child listing for ${id} returned a repeated next_cursor`);
+      }
+      seen.add(batch.next);
       cursor = batch.next;
     }
     return { children, truncated: true };

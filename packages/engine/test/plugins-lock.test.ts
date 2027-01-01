@@ -47,6 +47,12 @@ describe("plugins-lock read/write", () => {
     expect(await readPluginsLock(ws)).toBeNull();
   });
 
+  it("throws PluginsLockError on non-ENOENT read errors", async () => {
+    const ws = await makeWorkspace();
+    await fs.mkdir(path.join(ws, "plugins-lock.json"));
+    await expect(readPluginsLock(ws)).rejects.toThrow(PluginsLockError);
+  });
+
   it("throws PluginsLockError on malformed JSON and on a wrong schema", async () => {
     const ws = await makeWorkspace();
     await fs.writeFile(path.join(ws, "plugins-lock.json"), "{not json", "utf8");
@@ -82,6 +88,13 @@ describe("verifyLock", () => {
   it("reports a plugin absent from the lock", () => {
     const reason = verifyLock(lockFor({}), "multi", new Uint8Array());
     expect(reason).toMatch(/not in plugins-lock\.json/);
+  });
+
+  it("does not treat Object.prototype keys as lock entries", () => {
+    for (const key of ["toString", "constructor", "prototype", "valueOf", "hasOwnProperty"]) {
+      const reason = verifyLock(lockFor({}), key, new Uint8Array());
+      expect(reason).toMatch(/not in plugins-lock\.json/);
+    }
   });
 });
 
@@ -156,6 +169,14 @@ describe("readWorkspacePluginsConfig", () => {
 
   it("throws PluginsConfigError on a malformed plugins entry", async () => {
     const ws = await makeWorkspace({ plugins: [{ package: "x", path: "y" }] });
+    await expect(readWorkspacePluginsConfig(ws)).rejects.toThrow(PluginsConfigError);
+  });
+
+  it("fails closed when .docsxai.json cannot be read as a file (e.g. EISDIR)", async () => {
+    const ws = await makeWorkspace();
+    const cfg = path.join(ws, ".docsxai.json");
+    await fs.rm(cfg);
+    await fs.mkdir(cfg);
     await expect(readWorkspacePluginsConfig(ws)).rejects.toThrow(PluginsConfigError);
   });
 });

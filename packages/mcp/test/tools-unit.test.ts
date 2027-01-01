@@ -306,6 +306,12 @@ describe("get_annotations", () => {
     expect(r.ok).toBe(false);
     expect(String((r as { hint?: string }).hint)).toContain("run_flows");
   });
+
+  it("refuses a flow path that escapes the workspace root", async () => {
+    const r = await run("get_annotations", { workspace: ws, flow: "../../outside" });
+    expect(r.ok).toBe(false);
+    expect(String((r as { error?: string }).error)).toContain("escapes the workspace root");
+  });
 });
 
 describe("get_run_artifacts", () => {
@@ -467,6 +473,10 @@ describe("bin arg parsing", () => {
 
   it("rejects unknown arguments and accepts --help", () => {
     expect(() => parseBinArgs(["--port", "1234"])).toThrow("unknown argument");
+    expect(() => parseBinArgs(["--secret=super-secret-value"])).not.toThrow(/super-secret-value/);
+    expect(() => parseBinArgs(["super-secret-positional"])).toThrow(
+      "unexpected positional argument",
+    );
     expect(parseBinArgs(["--help"]).help).toBe(true);
   });
 });

@@ -325,7 +325,14 @@ export class GitBookClient {
     if (!res.ok) return this.fail("POST", label, res);
     const body = await this.json("POST", label, res);
     const id = isObject(body) ? body["id"] : undefined;
-    if (typeof id === "string" && id !== "" && id.length <= 256 && !ID_PATTERN.test(id)) {
+    if (
+      typeof id === "string" &&
+      id !== "" &&
+      id.length <= 256 &&
+      !ID_PATTERN.test(id) &&
+      !/^\.+$/.test(id) &&
+      !/[/\\?#%\p{Cc}]/u.test(id)
+    ) {
       // The draft exists and the publisher will never see its id, so close it here.
       await this.archive(spaceId, id).catch(() => undefined);
     }

@@ -18,7 +18,6 @@
 // in every error and log line.
 
 import { createHash } from "node:crypto";
-import { promises as fs } from "node:fs";
 import {
   type AdfDocument,
   type AdfProjection,
@@ -26,7 +25,6 @@ import {
   type PublisherContext,
   type PublisherPlugin,
   type PublishResult,
-  resolveWorkspacePath,
   resolveWorkspacePathReal,
 } from "@docsxai/engine";
 import {
@@ -70,6 +68,7 @@ export const MAX_INLINE_IMAGE_BYTES = 700_000;
 export const MAX_PAGE_IMAGE_BYTES = 4 * 1024 * 1024;
 /** Markdown of one page; a bigger page is refused rather than cut. */
 export const MAX_PAGE_MARKDOWN_BYTES = 1024 * 1024;
+const MAX_PROJECTION_BYTES = 32 * 1024 * 1024;
 
 const CHANGE_REQUEST_SUBJECT = "docsxai push";
 
@@ -84,12 +83,18 @@ function isProjection(value: unknown): value is AdfProjection {
 
 async function loadProjection(ctx: PublisherContext): Promise<AdfProjection> {
   if (isProjection(ctx.projection)) return ctx.projection;
-  const p = resolveWorkspacePath(ctx.workspaceDir, ".export", "adf", "projection.json");
-  const text = await fs.readFile(p, "utf8").catch(() => {
-    throw new Error(
-      `gitbook: no ADF projection, pass one in ctx.projection or run \`docsxai export adf\` first (looked at ${p})`,
-    );
-  });
+  const p = await resolveWorkspacePathReal(ctx.workspaceDir, ".export", "adf", "projection.json");
+  let text: string;
+  try {
+    text = (await readRegularFile(p, MAX_PROJECTION_BYTES)).toString("utf8");
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") {
+      throw new Error(
+        `gitbook: no ADF projection, pass one in ctx.projection or run \`docsxai export adf\` first (looked at ${p})`,
+      );
+    }
+    throw e;
+  }
   const parsed = JSON.parse(text) as unknown;
   if (!isProjection(parsed)) throw new Error(`gitbook: ${p} is not an ADF projection`);
   return parsed;
@@ -356,7 +361,9 @@ async function resetHashes(
 export function createGitBookPublisher(options: GitBookPublisherOptions = {}): PublisherPlugin {
   return {
     async publish(ctx: PublisherContext): Promise<PublishResult> {
-      const tokenVar = ctx.secretsEnv["token"] ?? "GITBOOK_TOKEN";
+      const tokenVar = Object.hasOwn(ctx.secretsEnv, "token")
+        ? ctx.secretsEnv["token"]!
+        : "GITBOOK_TOKEN";
       const token = process.env[tokenVar];
       if (!token) throw new Error(`gitbook: missing API token, set ${tokenVar}`);
 

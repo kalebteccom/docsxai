@@ -1,7 +1,9 @@
 // The box maths of scripts/layout-audit.mjs. The browser part runs by hand on a machine with
 // Chromium; these checks need none.
 
-import { readFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -15,6 +17,7 @@ import {
   pageOverflows,
   readConfig,
   readPageStates,
+  serve,
   stateFindingsFor,
   stateShifts,
   viewportsFor,
@@ -287,4 +290,32 @@ test("the checked-in states file covers the lightbox and the lazy viewer flow", 
   assert.equal(byName.lightbox.click, "a.docsx-zoom");
   assert.equal(byName.lightbox.wait, "dialog.docsx-lightbox[open]");
   assert.equal(byName.lazy.scroll, "bottom");
+});
+
+test("serve serves files inside root, returns 400 on bad URI encoding, and blocks traversal", async () => {
+  const base = await mkdtemp(join(tmpdir(), "layout-audit-serve-"));
+  const root = join(base, "site");
+  const sibling = join(base, "site-secret");
+  await mkdir(root, { recursive: true });
+  await mkdir(sibling, { recursive: true });
+  await writeFile(join(root, "index.html"), "<h1>ok</h1>");
+  await writeFile(join(sibling, "leak.txt"), "secret");
+  const { server, origin } = await serve(root);
+  try {
+    const okRes = await fetch(`${origin}/`);
+    assert.equal(okRes.status, 200);
+    assert.equal(await okRes.text(), "<h1>ok</h1>");
+
+    const badEnc = await fetch(`${origin}/%E0%A4%A`);
+    assert.equal(badEnc.status, 400);
+
+    const traversal = await fetch(`${origin}/../site-secret/leak.txt`);
+    assert.equal(traversal.status, 404);
+
+    const encodedTraversal = await fetch(`${origin}/..%2Fsite-secret%2Fleak.txt`);
+    assert.equal(encodedTraversal.status, 404);
+  } finally {
+    await new Promise((r) => server.close(r));
+    await rm(base, { recursive: true, force: true });
+  }
 });

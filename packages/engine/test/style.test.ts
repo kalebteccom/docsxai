@@ -200,4 +200,8 @@ describe("JARGON_PATTERNS catalogue", () => {
       expect(JARGON_PATTERNS[category]).toBeDefined();
     }
   });
+
+  it("ignores prototype property names in pruning_rules", () => {
+    expect(scanTextForJargon("hello world", "a.md", ["toString", "constructor"])).toEqual([]);
+  });
 });

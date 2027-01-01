@@ -57,6 +57,7 @@ function runNpmPack(cwd) {
     cwd,
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
+    timeout: 60_000,
   });
   // npm pack --json emits an array of tarball-meta objects (one per package).
   return JSON.parse(out);

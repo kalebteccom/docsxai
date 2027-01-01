@@ -6,6 +6,7 @@
 // http.ts, the OAuth endpoints in oauth-http.ts, the GitHub webhook receiver in webhook-http.ts.
 // This file keeps server composition, store/issuer/dispatcher wiring and the route dispatch table.
 
+import { createHash, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import {
   API_VERSION,
@@ -82,9 +83,12 @@ export function createBackendStub(opts: BackendStubOptions = {}): {
     sendJson(res, 401, { error: "unauthorized", message });
   }
 
-  /** True when the bearer value satisfies the CI-token rule (exact match, or any non-empty when unset). */
+  /** True when the bearer value satisfies the CI-token rule (constant-time digest match, or any non-empty when unset). */
   function isCiToken(token: string): boolean {
-    return opts.token !== undefined ? token === opts.token : token.length > 0;
+    if (opts.token === undefined) return token.length > 0;
+    const presented = createHash("sha256").update(token).digest();
+    const expected = createHash("sha256").update(opts.token).digest();
+    return timingSafeEqual(presented, expected);
   }
 
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -134,11 +138,12 @@ export function createBackendStub(opts: BackendStubOptions = {}): {
 
     // Auth gate (everything except /v1/health, the OAuth endpoints, and the GitHub webhook,
     // the webhook is HMAC-signature-verified instead of bearer-gated).
+    const normPath = url.pathname.replace(/\/+$/, "") || "/";
     const noAuth =
-      url.pathname === "/v1/health" ||
-      url.pathname === "/v1/oauth/authorize" ||
-      url.pathname === "/v1/oauth/token" ||
-      url.pathname === "/v1/github/webhook";
+      normPath === "/v1/health" ||
+      normPath === "/v1/oauth/authorize" ||
+      normPath === "/v1/oauth/token" ||
+      normPath === "/v1/github/webhook";
     if (!noAuth) {
       const token = bearerToken(req);
       if (token === null) return sendUnauthorized(res, "missing Bearer token");
@@ -155,9 +160,9 @@ export function createBackendStub(opts: BackendStubOptions = {}): {
         case "/v1/health":
           return sendJson(res, 200, { ok: true, version: API_VERSION });
         case "/v1/oauth/authorize":
-          return handleAuthorize(req, res, url, { oauth, isCiToken });
+          return handleAuthorize(req, res, url, { oauth, isCiToken, env });
         case "/v1/oauth/token":
-          return await handleToken(req, res, { oauth, isCiToken });
+          return await handleToken(req, res, { oauth, isCiToken, env });
         case "/v1/blobs": {
           const data = await readBody(req, BLOB_BODY_LIMIT_BYTES);
           if (data.length === 0)

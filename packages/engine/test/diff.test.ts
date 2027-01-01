@@ -634,4 +634,28 @@ describe("diffDocPacks, browser build", () => {
     const oneSided = await diffDocPacks(await pack(undefined), await pack("Chromium 141.0.2"));
     expect(oneSided).not.toHaveProperty("browser_build");
   });
+  it("says nothing when any compared flow omits browser_build", async () => {
+    const a = await pack("Chromium 140.0.1");
+    const b = await pack("Chromium 141.0.2");
+    for (const dir of [a, b]) {
+      await fs.writeFile(
+        path.join(dir, "flows", "extra.flow.yaml"),
+        "name: extra\nsteps:\n  - id: s1\n    action: navigate\n    value: /extra\n",
+        "utf8",
+      );
+      await fs.mkdir(path.join(dir, "docs", "extra"), { recursive: true });
+      await fs.writeFile(
+        path.join(dir, "docs", "extra", "annotations.json"),
+        JSON.stringify({
+          schema: "docsxai/annotations@1",
+          flow: "extra",
+          annotations: [],
+          ...(dir === b ? { browser_build: "Chromium 141.0.2" } : {}),
+        }),
+        "utf8",
+      );
+    }
+    const report = await diffDocPacks(a, b);
+    expect(report).not.toHaveProperty("browser_build");
+  });
 });

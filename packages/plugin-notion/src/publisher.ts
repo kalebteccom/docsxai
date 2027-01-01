@@ -20,7 +20,6 @@
 // every error and log line.
 
 import { createHash } from "node:crypto";
-import { promises as fs } from "node:fs";
 import {
   type AdfDocument,
   type AdfProjection,
@@ -28,7 +27,6 @@ import {
   type PublisherContext,
   type PublisherPlugin,
   type PublishResult,
-  resolveWorkspacePath,
   resolveWorkspacePathReal,
 } from "@docsxai/engine";
 import { maskToken, type NotionPublishConfig, parseConfig } from "./config.js";
@@ -56,6 +54,12 @@ export const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
 
 const PAGE_HASH_SCHEMA = "docsxai/notion-page@1";
 const MANIFEST_KEY = "docsxai-manifest";
+const MAX_PROJECTION_BYTES = 32 * 1024 * 1024;
+
+/** Collapse C0/C1 controls, DEL and Unicode line/paragraph separators into one space. */
+function singleLine(value: string): string {
+  return value.replace(/[\p{Cc}\u2028\u2029]+/gu, " ");
+}
 
 function sha256Hex(input: string | Uint8Array): string {
   return createHash("sha256").update(input).digest("hex");
@@ -68,12 +72,18 @@ function isProjection(value: unknown): value is AdfProjection {
 
 async function loadProjection(ctx: PublisherContext): Promise<AdfProjection> {
   if (isProjection(ctx.projection)) return ctx.projection;
-  const p = resolveWorkspacePath(ctx.workspaceDir, ".export", "adf", "projection.json");
-  const text = await fs.readFile(p, "utf8").catch(() => {
-    throw new Error(
-      `notion: no ADF projection, pass one in ctx.projection or run \`docsxai export adf\` first (looked at ${p})`,
-    );
-  });
+  const p = await resolveWorkspacePathReal(ctx.workspaceDir, ".export", "adf", "projection.json");
+  let text: string;
+  try {
+    text = (await readRegularFile(p, MAX_PROJECTION_BYTES)).toString("utf8");
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") {
+      throw new Error(
+        `notion: no ADF projection, pass one in ctx.projection or run \`docsxai export adf\` first (looked at ${p})`,
+      );
+    }
+    throw e;
+  }
   const parsed = JSON.parse(text) as unknown;
   if (!isProjection(parsed)) throw new Error(`notion: ${p} is not an ADF projection`);
   return parsed;
@@ -219,15 +229,17 @@ function tooBigNote(image: Image): { note: string } {
 export function createNotionPublisher(options: NotionPublisherOptions = {}): PublisherPlugin {
   return {
     async publish(ctx: PublisherContext): Promise<PublishResult> {
-      const tokenVar = ctx.secretsEnv["token"] ?? "NOTION_TOKEN";
+      const tokenVar = Object.hasOwn(ctx.secretsEnv, "token")
+        ? ctx.secretsEnv["token"]!
+        : "NOTION_TOKEN";
       const token = process.env[tokenVar];
       if (!token) throw new Error(`notion: missing integration token, set ${tokenVar}`);
 
       const mask = maskToken(token);
       const log: PluginLogger = {
-        info: (m) => ctx.log.info(mask(m)),
-        warn: (m) => ctx.log.warn(mask(m)),
-        error: (m) => ctx.log.error(mask(m)),
+        info: (m) => ctx.log.info(singleLine(mask(m))),
+        warn: (m) => ctx.log.warn(singleLine(mask(m))),
+        error: (m) => ctx.log.error(singleLine(mask(m))),
       };
 
       try {
@@ -369,7 +381,7 @@ export function createNotionPublisher(options: NotionPublisherOptions = {}): Pub
           warnings: [...projection.warnings],
         };
       } catch (e) {
-        const masked = mask((e as Error).message);
+        const masked = singleLine(mask((e as Error).message));
         log.error(masked);
         throw new Error(masked);
       }

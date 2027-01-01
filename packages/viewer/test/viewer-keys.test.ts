@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   SHORTCUTS,
+  flowAnnouncement,
   isEditableTarget,
   keyAction,
   stepAnnouncement,
@@ -97,6 +98,12 @@ describe("stepInView", () => {
 describe("stepAnnouncement", () => {
   it("names the position and the step", () => {
     expect(stepAnnouncement(1, 5, "open-sidebar")).toBe("Step 2 of 5: open-sidebar");
+  });
+});
+
+describe("flowAnnouncement", () => {
+  it("names the position and the flow", () => {
+    expect(flowAnnouncement(1, 5, "checkout")).toBe("Flow 2 of 5: checkout");
   });
 });
 

@@ -197,7 +197,11 @@ export class GraphClient {
   }
 
   private itemUrl(itemPath: string): string {
-    const encoded = itemPath.split("/").map(encodeURIComponent).join("/");
+    const segments = itemPath.split("/");
+    if (segments.some((s) => s === "." || s === ".." || s.includes("\\") || s.includes("\0"))) {
+      throw new Error("sharepoint: item path must not contain dot segments or backslashes");
+    }
+    const encoded = segments.map(encodeURIComponent).join("/");
     return `${this.baseUrl}/${this.library.root}/root:/${encoded}:/content`;
   }
 
@@ -325,6 +329,11 @@ export class GraphClient {
     const signal = AbortSignal.timeout(timeoutMs);
     const res = await this.send("PUT", itemPath, signal, timeoutMs, { data, contentType });
     if (!res.ok) return this.fail("PUT", itemPath, res);
-    return JSON.parse(await this.read(`PUT ${itemPath}`, res, MAX_JSON_BYTES)) as DriveItem;
+    const text = await this.read(`PUT ${itemPath}`, res, MAX_JSON_BYTES);
+    try {
+      return JSON.parse(text) as DriveItem;
+    } catch {
+      throw new Error(this.mask(`sharepoint: PUT ${itemPath} returned a body that is not JSON`));
+    }
   }
 }

@@ -140,6 +140,24 @@ function findInlineToken(s: string): {
   return best;
 }
 
+const SAFE_LINK_SCHEMES = new Set(["http:", "https:", "mailto:"]);
+
+function isSafeAdfHref(href: string): boolean {
+  const normalized = href.replace(/[\p{Cc} ]+/gu, "");
+  if (
+    normalized.startsWith("#") ||
+    (normalized.startsWith("/") && !normalized.startsWith("//") && !normalized.startsWith("/\\")) ||
+    normalized.startsWith("./") ||
+    normalized.startsWith("../")
+  ) {
+    return true;
+  }
+  if (normalized.startsWith("//") || normalized.startsWith("\\")) return false;
+  const schemeMatch = /^([a-zA-Z][a-zA-Z0-9+.-]*:)/.exec(normalized);
+  if (!schemeMatch) return true;
+  return SAFE_LINK_SCHEMES.has(schemeMatch[1]!.toLowerCase());
+}
+
 /** Inline markdown → ADF text nodes, accumulating marks through nesting (bold inside link, …). */
 export function inlineMarkdownToAdf(source: string, marks: AdfMark[] = []): AdfNode[] {
   const out: AdfNode[] = [];
@@ -155,12 +173,16 @@ export function inlineMarkdownToAdf(source: string, marks: AdfMark[] = []): AdfN
       // Code spans take no nested marks, literal content.
       out.push(text(token.inner, [...marks, { type: "code" }]));
     } else if (token.kind === "link") {
-      out.push(
-        ...inlineMarkdownToAdf(token.inner, [
-          ...marks,
-          { type: "link", attrs: { href: token.href! } },
-        ]),
-      );
+      if (isSafeAdfHref(token.href!)) {
+        out.push(
+          ...inlineMarkdownToAdf(token.inner, [
+            ...marks,
+            { type: "link", attrs: { href: token.href! } },
+          ]),
+        );
+      } else {
+        out.push(...inlineMarkdownToAdf(token.inner, marks));
+      }
     } else {
       out.push(...inlineMarkdownToAdf(token.inner, [...marks, { type: token.kind }]));
     }

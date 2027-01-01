@@ -4,6 +4,7 @@
 // redirect chain themselves (fetch's `redirect: "follow"` drops them). The jar parses the
 // attributes Playwright's `storageState` needs and replays matching cookies on each hop.
 
+import { redactUrl } from "../cli-messages.js";
 import { AuthStrategyConfigError, type StorageState, type StorageStateCookie } from "./types.js";
 
 function isLoopback(hostname: string): boolean {
@@ -52,7 +53,14 @@ export function parseSetCookie(
     const val = sepIdx === -1 ? "" : segment.slice(sepIdx + 1).trim();
     switch (key) {
       case "domain":
-        if (val) domain = "." + val.replace(/^\./, "").toLowerCase();
+        if (val) {
+          const bare = val.replace(/^\./, "").toLowerCase();
+          const host = requestUrl.hostname.toLowerCase();
+          if (!bare || (!bare.includes(".") && host !== bare)) return null;
+          const candidate = "." + bare;
+          if (!domainMatches(host, candidate)) return null;
+          domain = candidate;
+        }
         break;
       case "path":
         if (val.startsWith("/")) path = val;
@@ -224,10 +232,25 @@ export async function fetchCollectingCookies(
     await response.body?.cancel();
     if (hops >= maxRedirects) {
       throw new AuthStrategyConfigError(
-        `redirect chain from ${new URL(url).href} exceeded ${maxRedirects} hops (stuck at ${current.href})`,
+        `redirect chain from ${redactUrl(new URL(url).href)} exceeded ${maxRedirects} hops (stuck at ${redactUrl(current.href)})`,
       );
     }
-    current = new URL(location, current);
+    const next = new URL(location, current);
+    if (next.protocol !== "http:" && next.protocol !== "https:") {
+      throw new AuthStrategyConfigError(
+        `redirect from ${redactUrl(current.href)} used disallowed scheme ${next.protocol}`,
+      );
+    }
+    const crossOrigin = next.origin !== current.origin;
+    current = next;
+    if (crossOrigin) {
+      headers = Object.fromEntries(
+        Object.entries(headers).filter(([k]) => {
+          const lower = k.toLowerCase();
+          return lower !== "authorization" && lower !== "cookie";
+        }),
+      );
+    }
     if (
       response.status === 303 ||
       ((response.status === 301 || response.status === 302) && method !== "GET")

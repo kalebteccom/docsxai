@@ -41,9 +41,17 @@ describe("parsePluginManifest", () => {
   });
 
   it("rejects every reserved namespace", () => {
-    for (const namespace of ["docsxai", "docsxai", "core", "plugins"]) {
+    for (const namespace of ["docsxai", "docsxai", "core", "plugins", "constructor", "prototype"]) {
       expect(() => parsePluginManifest({ ...VALID_MANIFEST, namespace }, "pkg")).toThrow(
         /reserved/,
+      );
+    }
+  });
+
+  it("rejects Object.prototype property names as namespaces", () => {
+    for (const namespace of ["toString", "valueOf", "__proto__", "hasOwnProperty"]) {
+      expect(() => parsePluginManifest({ ...VALID_MANIFEST, namespace }, "pkg")).toThrow(
+        PluginManifestError,
       );
     }
   });

@@ -29,6 +29,7 @@ export interface GuruPublishConfig {
 }
 
 function optionalString(raw: Record<string, unknown>, key: string): string | undefined {
+  if (!Object.hasOwn(raw, key)) return undefined;
   const v = raw[key];
   return typeof v === "string" && v.length > 0 ? v : undefined;
 }
@@ -58,7 +59,7 @@ export function parseConfig(
     base_url: assertGuruBaseUrl(optionalString(raw, "base_url") ?? DEFAULT_GURU_URL, options),
     share_status: share,
     ...(prefix ? { title_prefix: prefix } : {}),
-    ...(raw["force"] === true ? { force: true } : {}),
+    ...(Object.hasOwn(raw, "force") && raw["force"] === true ? { force: true } : {}),
     ...(manifestId ? { manifest_card_id: manifestId } : {}),
   };
 }

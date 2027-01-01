@@ -134,5 +134,7 @@ describe("getJsonPath", () => {
     expect(getJsonPath({ a: { b: { c: 42 } } }, "a.b.c")).toBe(42);
     expect(getJsonPath({ a: 1 }, "a.b")).toBeUndefined();
     expect(getJsonPath(null, "a")).toBeUndefined();
+    expect(getJsonPath({}, "constructor")).toBeUndefined();
+    expect(getJsonPath({}, "__proto__.polluted")).toBeUndefined();
   });
 });

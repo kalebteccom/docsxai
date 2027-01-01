@@ -301,7 +301,7 @@ export class FsStore implements BackendStore {
     fs.mkdirSync(path.dirname(target), { recursive: true });
     const tmp = `${target}.tmp-${randomUUID()}`;
     try {
-      fs.writeFileSync(tmp, data);
+      fs.writeFileSync(tmp, data, { mode: 0o600 });
       fs.renameSync(tmp, target);
     } catch (e) {
       fs.rmSync(tmp, { force: true });

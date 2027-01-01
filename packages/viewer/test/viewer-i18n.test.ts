@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { buildViewer, parseAnnotations } from "../src/render.js";
 import { retryWidthCh, UI_TABLES } from "../src/ui-strings.js";
 import { copyAnnouncement, copyButton } from "../src/viewer-copy.js";
-import { stepAnnouncement } from "../src/viewer-keys.js";
+import { flowAnnouncement, stepAnnouncement } from "../src/viewer-keys.js";
 import { VIEWER_STYLE } from "../src/viewer-style.js";
 import {
   flowPageHtml,
@@ -113,7 +113,7 @@ describe("a Spanish page", () => {
     expect(html).toContain("<h1>Documentación</h1>");
   });
 
-  it("announces a copy and a step change in Spanish", () => {
+  it("announces a copy, a step change and a flow change in Spanish", () => {
     const es = UI_TABLES.es;
     expect(copyAnnouncement("done", "ID del paso", "pay", es)).toBe(
       "Copiado al portapapeles: ID del paso pay.",
@@ -121,6 +121,7 @@ describe("a Spanish page", () => {
     expect(copyAnnouncement("fallback", "ID del paso", "pay", es)).toContain("Pulsa Ctrl+C");
     expect(copyAnnouncement("idle", "ID del paso", "pay", es)).toBe("");
     expect(stepAnnouncement(1, 5, "open-sidebar", es)).toBe("Paso 2 de 5: open-sidebar");
+    expect(flowAnnouncement(1, 5, "checkout", es)).toBe("Flujo 2 de 5: checkout");
   });
 });
 
@@ -171,7 +172,9 @@ describe("English output", () => {
     expect(html).toContain(
       '<div class="shot-missing" role="status"><p>Missing screenshot: <code>screenshots/gone.png</code> was not found when this page was built.</p><p>Capture it again with <span class="sd-copyable"><code class="sd-id">docsxai run &lt;workspace&gt; --flow checkout --start-from gone</code> ',
     );
-    expect(html).toContain(" then run <code>docsxai render &lt;workspace&gt;</code>.</p></div>");
+    expect(html).toContain(
+      " and then run <code>docsxai render &lt;workspace&gt;</code>.</p></div>",
+    );
   });
 
   it("adds no width rule, since the base style already reserves the Retry width", () => {

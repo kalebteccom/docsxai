@@ -25,12 +25,14 @@ Passed as the publisher's `config`:
 
 | Key              | Required | Meaning                                                                                                      |
 | ---------------- | -------- | ------------------------------------------------------------------------------------------------------------ |
-| `base_url`       | yes      | Site origin, e.g. `https://acme.atlassian.net`.                                                              |
+| `base_url`       | yes      | Site origin on `*.atlassian.net`, e.g. `https://acme.atlassian.net`. See the rule below.                     |
 | `space_id`       | yes      | Target space id (v2 numeric id, as a string).                                                                |
 | `mode`           | no       | Informational mirror of the projection's mode (`single` default, `page-tree` opt-in); the projection drives. |
 | `page_map`       | no       | **Page identity**: `{ section → pageId }`. Sections present here are updated in place; absent ones created.  |
 | `parent_page_id` | no       | Existing page to nest under (the single page, or the page-tree parent).                                      |
 | `title_prefix`   | no       | Prepended to every page title, e.g. `"[Docs] "`.                                                             |
+
+`base_url` must be `https` on a `*.atlassian.net` host, default port, with no credentials, query or fragment. Anything else fails before the first request. Confluence sites on a custom domain and Confluence Data Center are not supported; use the site's `*.atlassian.net` address. Attachment files must be regular files inside the workspace, 21 MiB at most each.
 
 The result's `pages[]` entries each carry `section`, `id`, `url`, and `action` (`created` / `updated` / `unchanged`). Merge `{ [section]: id }` over your stored `page_map` to persist identity for the next publish.
 

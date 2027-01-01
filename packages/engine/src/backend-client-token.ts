@@ -2,7 +2,9 @@
 // the resolution precedence (explicit → `DOCSX_TOKEN` → stored, with refresh-rotation), and the
 // load/save helpers. Re-exported from `./backend-client.js`.
 
+import { randomBytes } from "node:crypto";
 import { promises as fs } from "node:fs";
+import * as path from "node:path";
 import { redactUrl, redactUrlsIn, shellQuote } from "./cli-messages.js";
 import { resolveWorkspacePath, resolveWorkspacePathReal } from "./workspace.js";
 import { BackendClientError, type BackendTokenFile } from "./backend-client-contracts.js";
@@ -12,10 +14,8 @@ const BACKEND_TOKEN_FILE = "backend-token.json";
 export async function loadBackendTokenFile(workspaceDir: string): Promise<BackendTokenFile | null> {
   let text: string;
   try {
-    text = await fs.readFile(
-      resolveWorkspacePath(workspaceDir, ".auth", BACKEND_TOKEN_FILE),
-      "utf8",
-    );
+    const target = await resolveWorkspacePathReal(workspaceDir, ".auth", BACKEND_TOKEN_FILE);
+    text = await fs.readFile(target, "utf8");
   } catch {
     return null;
   }
@@ -38,18 +38,28 @@ export async function loadBackendTokenFile(workspaceDir: string): Promise<Backen
   }
 }
 
-/** Persist OAuth tokens under the workspace's `.auth/` (operator-local; gitignored), mode 0600. */
+/** Persist OAuth tokens under the workspace's `.auth/` (operator-local; gitignored), atomically with mode 0600. */
 export async function saveBackendTokenFile(
   workspaceDir: string,
   tokens: BackendTokenFile,
 ): Promise<string> {
-  await fs.mkdir(resolveWorkspacePath(workspaceDir, ".auth"), { recursive: true });
+  const authDir = resolveWorkspacePath(workspaceDir, ".auth");
+  await fs.mkdir(authDir, { recursive: true, mode: 0o700 });
   const target = await resolveWorkspacePathReal(workspaceDir, ".auth", BACKEND_TOKEN_FILE);
-  await fs.writeFile(target, JSON.stringify(tokens, null, 2) + "\n", {
-    encoding: "utf8",
-    mode: 0o600,
-  });
-  await fs.chmod(target, 0o600);
+  const tmp = path.join(
+    path.dirname(target),
+    `.${path.basename(target)}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`,
+  );
+  try {
+    await fs.writeFile(tmp, JSON.stringify(tokens, null, 2) + "\n", {
+      encoding: "utf8",
+      mode: 0o600,
+      flag: "wx",
+    });
+    await fs.rename(tmp, target);
+  } finally {
+    await fs.rm(tmp, { force: true });
+  }
   return target;
 }
 

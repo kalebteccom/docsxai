@@ -27,11 +27,29 @@ describe("backend stub", () => {
     expect(r.headers.get("docsxai-api-version")).toBe(API_VERSION);
   });
 
+  it("serves /v1/health/ (trailing slash) without auth", async () => {
+    const r = await fetch(`${base}/v1/health/`);
+    expect(r.status).toBe(200);
+    expect(await r.json()).toEqual({ ok: true, version: API_VERSION });
+  });
+
   it("401s without a Bearer token, and on a wrong token", async () => {
     expect((await fetch(`${base}/v1/workspaces`)).status).toBe(401);
     expect(
       (await fetch(`${base}/v1/workspaces`, { headers: { authorization: "Bearer nope" } })).status,
     ).toBe(401);
+    expect(
+      (
+        await fetch(`${base}/v1/workspaces`, {
+          headers: { authorization: `Bearer ${TOKEN} extra` },
+        })
+      ).status,
+    ).toBe(401);
+    const okRes = await fetch(`${base}/v1/workspaces`, {
+      headers: { authorization: `Bearer ${TOKEN}` },
+    });
+    expect(okRes.status).toBe(200);
+    expect(okRes.headers.get("x-content-type-options")).toBe("nosniff");
   });
 
   it("creates a workspace → project → revisions (linear, parent-linked) and round-trips an artifact", async () => {

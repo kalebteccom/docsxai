@@ -69,6 +69,11 @@ describe("burnFlow", () => {
     await fs.mkdir(path.join(docsDir, "bare-flow"), { recursive: true });
     await expect(burnFlow({ docsDir, flow: "bare-flow" })).rejects.toThrow(/annotations\.json/);
   });
+
+  it("refuses unsafe flow names that could leave docsDir", async () => {
+    await expect(burnFlow({ docsDir, flow: "../escape" })).rejects.toThrow(/cannot hold/);
+    await expect(burnFlow({ docsDir, flow: "a/b/c" })).rejects.toThrow(/cannot hold/);
+  });
 });
 
 describe("docsxai-viewer burn (CLI)", () => {

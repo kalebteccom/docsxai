@@ -121,9 +121,10 @@ describe("fmt, jsString and jsConcat", () => {
     expect(fmt("{constructor}", {})).toBe("{constructor}");
   });
 
-  it("writes an ellipsis as an escape", () => {
+  it("writes an ellipsis, '<', and JS line separators as escapes", () => {
     expect(jsString("Retrying…")).toBe('"Retrying\\u2026"');
     expect(jsString('say "hi"')).toBe('"say \\"hi\\""');
+    expect(jsString("</script>\u2028\u2029")).toBe('"\\u003c/script>\\u2028\\u2029"');
   });
 
   it("turns a template into a concatenation of literals and identifiers", () => {
@@ -159,7 +160,7 @@ describe("the two tables", () => {
   it("hold no markup, entity, quote or brace outside a placeholder", () => {
     for (const [at, text] of [...en, ...es]) {
       const bare = text.replace(/\{\w+\}/g, "");
-      expect(bare, at).not.toMatch(/[<>&"{}]/);
+      expect(bare, at).not.toMatch(/[<>&"{}\\]/);
     }
   });
 

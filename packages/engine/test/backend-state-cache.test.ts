@@ -198,6 +198,43 @@ describe("BackendStateCache", () => {
     await expect(cache.load("editor")).rejects.toThrow(/tampered|wrong DOCSX_CACHE_KEY/);
   });
 
+  it("rejects envelopes with invalid GCM iv or auth tag lengths", async () => {
+    const cache = makeCache();
+    await cache.save("editor", { storageState: fixtureState() }, { cache: { ttl: "1h" } });
+    const envelope = (await (
+      await fetch(envelopeUrl("editor"), { headers: authedHeaders })
+    ).json()) as { iv: string; tag: string } & Record<string, unknown>;
+
+    await fetch(envelopeUrl("editor"), {
+      method: "PUT",
+      headers: authedHeaders,
+      body: JSON.stringify({ ...envelope, iv: randomBytes(8).toString("base64") }),
+    });
+    await expect(cache.load("editor")).rejects.toThrow(BackendStateCacheError);
+
+    await fetch(envelopeUrl("editor"), {
+      method: "PUT",
+      headers: authedHeaders,
+      body: JSON.stringify({ ...envelope, tag: randomBytes(12).toString("base64") }),
+    });
+    await expect(cache.load("editor")).rejects.toThrow(BackendStateCacheError);
+  });
+
+  it("rejects envelopes with mismatched schema or algorithm", async () => {
+    const cache = makeCache();
+    await cache.save("editor", { storageState: fixtureState() }, { cache: { ttl: "1h" } });
+    const envelope = (await (
+      await fetch(envelopeUrl("editor"), { headers: authedHeaders })
+    ).json()) as Record<string, unknown>;
+    const fakeFetch = (async () =>
+      new Response(JSON.stringify({ ...envelope, alg: "none" }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      })) as typeof fetch;
+    const other = makeCache({ fetch: fakeFetch });
+    await expect(other.load("editor")).rejects.toThrow(BackendStateCacheError);
+  });
+
   it("fails decryption under a different key", async () => {
     const cache = makeCache();
     await cache.save("editor", { storageState: fixtureState() }, { cache: { ttl: "1h" } });

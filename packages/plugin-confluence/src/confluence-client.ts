@@ -9,6 +9,107 @@
 
 import { type AdfDoc } from "@docsxai/engine";
 
+/** Longest an API call (request and response body) may take, in ms. */
+export const DEFAULT_TIMEOUT_MS = 30_000;
+/** Longest an attachment upload may take, in ms. */
+export const UPLOAD_TIMEOUT_MS = 120_000;
+/** Largest JSON response body read, in bytes. */
+export const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
+/** Largest error response body read before masking and truncation, in bytes. */
+const MAX_ERROR_BYTES = 64 * 1024;
+/** Maximum attachment listing pages followed per page. */
+export const MAX_ATTACHMENT_PAGES = 50;
+
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
+const ATLASSIAN_CLOUD_HOST = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+atlassian\.net$/;
+
+export interface ConfluenceUrlOptions {
+  /** Accept `http:` on a loopback host. For tests that run a fake Confluence server; never set in production. */
+  allowLoopbackHttp?: boolean;
+}
+
+export interface ConfluenceClientOptions {
+  /** Timeout of an API call, in ms. Default {@link DEFAULT_TIMEOUT_MS}. */
+  timeoutMs?: number;
+  /** Timeout of an attachment upload, in ms. Default {@link UPLOAD_TIMEOUT_MS}. */
+  uploadTimeoutMs?: number;
+}
+
+/** True when `raw` carries a query or fragment, including an empty one that `URL` drops. */
+function hasQueryOrFragment(raw: string, url: URL): boolean {
+  return url.search !== "" || url.hash !== "" || raw.includes("?") || raw.includes("#");
+}
+
+/**
+ * Validate a `base_url` and return it without trailing slashes. It must be `https:` on a
+ * `*.atlassian.net` subdomain, default port, with no embedded credentials, query or fragment.
+ * `http:` on a loopback host passes only under `allowLoopbackHttp`.
+ */
+export function assertConfluenceBaseUrl(raw: string, options: ConfluenceUrlOptions = {}): string {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new Error(
+      'confluence: config.base_url is not a valid URL (e.g. "https://acme.atlassian.net")',
+    );
+  }
+  if (url.username || url.password) {
+    throw new Error("confluence: config.base_url must not contain credentials");
+  }
+  const loopback =
+    options.allowLoopbackHttp === true &&
+    url.protocol === "http:" &&
+    LOOPBACK_HOSTS.has(url.hostname);
+  if (!loopback && url.protocol !== "https:") {
+    throw new Error("confluence: config.base_url must be https");
+  }
+  if (!loopback && !ATLASSIAN_CLOUD_HOST.test(url.hostname)) {
+    throw new Error("confluence: config.base_url must be on a *.atlassian.net host");
+  }
+  // `URL.port` is empty for the scheme's default port, so `:443` passes and any other port does not.
+  if (!loopback && url.port !== "") {
+    throw new Error("confluence: config.base_url must use the default https port");
+  }
+  if (hasQueryOrFragment(raw, url)) {
+    throw new Error("confluence: config.base_url must not contain a query or fragment");
+  }
+  const path = url.pathname.replace(/\/+$/, "");
+  return `${url.origin}${path}`;
+}
+
+/**
+ * The response body as text, refused when it is over `maxBytes`. With `truncate` the body is cut at
+ * the limit instead (for error bodies that only feed a message).
+ */
+export async function readBoundedText(
+  res: Response,
+  maxBytes: number,
+  truncate = false,
+): Promise<string> {
+  const declared = Number(res.headers.get("content-length"));
+  if (!truncate && Number.isFinite(declared) && declared > maxBytes) {
+    throw new Error(`confluence: response body is over ${maxBytes} bytes`);
+  }
+  if (!res.body) return "";
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel();
+      if (!truncate) throw new Error(`confluence: response body is over ${maxBytes} bytes`);
+      chunks.push(value.subarray(0, value.byteLength - (total - maxBytes)));
+      break;
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
 // ---------------------------------------------------------------------------
 // REST wire DTOs
 // ---------------------------------------------------------------------------
@@ -58,14 +159,50 @@ function fromV1(att: V1Attachment): V2Attachment {
 // ---------------------------------------------------------------------------
 
 export class ConfluenceClient {
+  private readonly baseUrl: string;
   private readonly authHeader: string;
+  private readonly timeoutMs: number;
+  private readonly uploadTimeoutMs: number;
   constructor(
-    private readonly baseUrl: string,
+    baseUrl: string,
     email: string,
     token: string,
     private readonly mask: (s: string) => string,
+    options: ConfluenceUrlOptions & ConfluenceClientOptions = {},
   ) {
+    // Checked again here so no caller can hand the credentials to another host.
+    this.baseUrl = assertConfluenceBaseUrl(baseUrl, options);
     this.authHeader = `Basic ${Buffer.from(`${email}:${token}`).toString("base64")}`;
+    this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    this.uploadTimeoutMs = options.uploadTimeoutMs ?? UPLOAD_TIMEOUT_MS;
+  }
+
+  private resolveNextPath(next: string): string {
+    const base = new URL(this.baseUrl);
+    let resolved: URL;
+    try {
+      resolved = new URL(next, base.origin);
+    } catch {
+      throw new Error(
+        this.mask("confluence: attachment pagination returned an invalid _links.next URL"),
+      );
+    }
+    if (resolved.origin !== base.origin) {
+      throw new Error(
+        this.mask("confluence: attachment pagination _links.next escaped the configured origin"),
+      );
+    }
+    if (resolved.username || resolved.password) {
+      throw new Error(
+        this.mask("confluence: attachment pagination _links.next must not contain credentials"),
+      );
+    }
+    const basePath = base.pathname.replace(/\/+$/, "");
+    let pathname = resolved.pathname;
+    if (basePath && (pathname === basePath || pathname.startsWith(`${basePath}/`))) {
+      pathname = pathname.slice(basePath.length);
+    }
+    return `${pathname}${resolved.search}`;
   }
 
   private async request<T>(
@@ -73,12 +210,15 @@ export class ConfluenceClient {
     apiPath: string,
     body?: string | FormData,
     contentType?: string,
+    timeoutMs = this.timeoutMs,
   ): Promise<T> {
     const url = `${this.baseUrl}${apiPath}`;
     let res: Response;
     try {
       res = await fetch(url, {
         method,
+        redirect: "error",
+        signal: AbortSignal.timeout(timeoutMs),
         headers: {
           authorization: this.authHeader,
           accept: "application/json",
@@ -92,13 +232,36 @@ export class ConfluenceClient {
         this.mask(`confluence: ${method} ${apiPath} failed: ${(e as Error).message}`),
       );
     }
-    const text = await res.text();
     if (!res.ok) {
+      let text = "";
+      try {
+        text = await readBoundedText(res, MAX_ERROR_BYTES, true);
+      } catch (e) {
+        throw new Error(
+          this.mask(`confluence: ${method} ${apiPath} failed: ${(e as Error).message}`),
+        );
+      }
+      // Mask before slicing so a token straddling character 500 is never half-shown.
       throw new Error(
-        this.mask(`confluence: ${method} ${apiPath} → HTTP ${res.status}: ${text.slice(0, 500)}`),
+        this.mask(`confluence: ${method} ${apiPath} → HTTP ${res.status}: `) +
+          this.mask(text).slice(0, 500),
       );
     }
-    return (text ? JSON.parse(text) : {}) as T;
+    let text: string;
+    try {
+      text = await readBoundedText(res, MAX_RESPONSE_BYTES);
+    } catch (e) {
+      throw new Error(
+        this.mask(`confluence: ${method} ${apiPath} failed: ${(e as Error).message}`),
+      );
+    }
+    try {
+      return (text ? JSON.parse(text) : {}) as T;
+    } catch {
+      throw new Error(
+        this.mask(`confluence: ${method} ${apiPath} returned a body that is not JSON`),
+      );
+    }
   }
 
   private json<T>(method: string, apiPath: string, payload: unknown): Promise<T> {
@@ -106,7 +269,7 @@ export class ConfluenceClient {
   }
 
   getPage(id: string): Promise<V2Page> {
-    return this.request<V2Page>("GET", `/wiki/api/v2/pages/${id}`);
+    return this.request<V2Page>("GET", `/wiki/api/v2/pages/${encodeURIComponent(id)}`);
   }
 
   createPage(opts: {
@@ -125,7 +288,7 @@ export class ConfluenceClient {
   }
 
   updatePage(opts: { id: string; title: string; version: number; adf: AdfDoc }): Promise<V2Page> {
-    return this.json<V2Page>("PUT", `/wiki/api/v2/pages/${opts.id}`, {
+    return this.json<V2Page>("PUT", `/wiki/api/v2/pages/${encodeURIComponent(opts.id)}`, {
       id: opts.id,
       status: "current",
       title: opts.title,
@@ -135,34 +298,75 @@ export class ConfluenceClient {
   }
 
   async getContentProperty(pageId: string, key: string): Promise<V2Property | null> {
-    const res = await this.request<{ results: V2Property[] }>(
+    const res = await this.request<{ results?: V2Property[] }>(
       "GET",
-      `/wiki/api/v2/pages/${pageId}/properties?key=${encodeURIComponent(key)}`,
+      `/wiki/api/v2/pages/${encodeURIComponent(pageId)}/properties?key=${encodeURIComponent(key)}`,
     );
+    if (!Array.isArray(res.results)) {
+      throw new Error(this.mask("confluence: content property lookup did not return a list"));
+    }
     return res.results.find((p) => p.key === key) ?? null;
   }
 
   createContentProperty(pageId: string, key: string, value: unknown): Promise<V2Property> {
-    return this.json<V2Property>("POST", `/wiki/api/v2/pages/${pageId}/properties`, {
-      key,
-      value,
-    });
+    return this.json<V2Property>(
+      "POST",
+      `/wiki/api/v2/pages/${encodeURIComponent(pageId)}/properties`,
+      {
+        key,
+        value,
+      },
+    );
   }
 
   updateContentProperty(pageId: string, property: V2Property, value: unknown): Promise<V2Property> {
-    return this.json<V2Property>("PUT", `/wiki/api/v2/pages/${pageId}/properties/${property.id}`, {
-      key: property.key,
-      value,
-      version: { number: property.version.number + 1 },
-    });
+    return this.json<V2Property>(
+      "PUT",
+      `/wiki/api/v2/pages/${encodeURIComponent(pageId)}/properties/${encodeURIComponent(property.id)}`,
+      {
+        key: property.key,
+        value,
+        version: { number: property.version.number + 1 },
+      },
+    );
   }
 
   async listAttachments(pageId: string): Promise<V2Attachment[]> {
-    const res = await this.request<{ results: V2Attachment[] }>(
-      "GET",
-      `/wiki/api/v2/pages/${pageId}/attachments?limit=250`,
-    );
-    return res.results;
+    const results: V2Attachment[] = [];
+    const seen = new Set<string>();
+    let nextPath: string | undefined =
+      `/wiki/api/v2/pages/${encodeURIComponent(pageId)}/attachments?limit=250`;
+    for (let page = 0; nextPath !== undefined; page++) {
+      if (page >= MAX_ATTACHMENT_PAGES) {
+        throw new Error(
+          this.mask(
+            `confluence: attachment listing for page ${pageId} exceeded ${MAX_ATTACHMENT_PAGES} pages`,
+          ),
+        );
+      }
+      if (seen.has(nextPath)) {
+        throw new Error(
+          this.mask(
+            `confluence: attachment pagination for page ${pageId} returned a repeated _links.next URL`,
+          ),
+        );
+      }
+      seen.add(nextPath);
+      const res: { results?: V2Attachment[]; _links?: { next?: string } } = await this.request<{
+        results?: V2Attachment[];
+        _links?: { next?: string };
+      }>("GET", nextPath);
+      if (!Array.isArray(res.results)) {
+        throw new Error(
+          this.mask(`confluence: attachment listing for page ${pageId} did not return a list`),
+        );
+      }
+      results.push(...res.results);
+      const next: string | undefined = res._links?.next;
+      nextPath =
+        typeof next === "string" && next.length > 0 ? this.resolveNextPath(next) : undefined;
+    }
+    return results;
   }
 
   /**
@@ -177,15 +381,18 @@ export class ConfluenceClient {
     comment: string;
     existingId?: string;
   }): Promise<V2Attachment> {
+    const safeFileName = opts.fileName.replace(/[\p{Cc}"/\\]+/gu, "_") || "attachment.png";
     const form = new FormData();
-    form.append("file", new Blob([opts.data], { type: "image/png" }), opts.fileName);
+    form.append("file", new Blob([opts.data], { type: "image/png" }), safeFileName);
     form.append("comment", opts.comment);
     form.append("minorEdit", "true");
-    const base = `/wiki/rest/api/content/${opts.pageId}/child/attachment`;
+    const base = `/wiki/rest/api/content/${encodeURIComponent(opts.pageId)}/child/attachment`;
     const res = await this.request<{ results: V1Attachment[] } | V1Attachment>(
       "POST",
-      opts.existingId ? `${base}/${opts.existingId}/data` : base,
+      opts.existingId ? `${base}/${encodeURIComponent(opts.existingId)}/data` : base,
       form,
+      undefined,
+      this.uploadTimeoutMs,
     );
     const att = "results" in res ? res.results[0] : res;
     if (!att) {

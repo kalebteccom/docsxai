@@ -5,12 +5,14 @@ import { promises as fs } from "node:fs";
 import * as path from "node:path";
 import {
   createBackendClient,
+  describeFsProblem,
   readDocPack,
   resolveWorkspacePath,
   uploadScreenshotBlobs,
   type DocPackPayloads,
 } from "@docsxai/engine";
 import { z } from "zod";
+import { writeFileAtomic } from "../atomic-write.js";
 import { backendFailure } from "../backend-failure.js";
 import { defineTool, fail, ok, requireWorkspace, WORKSPACE_ARG } from "../shared.js";
 
@@ -62,6 +64,19 @@ export const pushPackTool = defineTool({
 
     try {
       const client = await createBackendClient({ baseUrl: wsCfg.backend_url, workspaceDir: ws });
+      // Read the pack before the first write to the backend, so a pack that fails to load leaves no
+      // workspace, project or empty revision behind.
+      let payloads: DocPackPayloads;
+      try {
+        payloads = await readDocPack(ws);
+      } catch (e) {
+        const problem = describeFsProblem(e);
+        if (problem) return fail(problem.reason, problem.next);
+        return fail(
+          e instanceof Error ? e.message : String(e),
+          "fix the unreadable doc-pack file, then retry push_pack",
+        );
+      }
       let wsId = wsCfg.backend_workspace_id;
       let projectId = wsCfg.backend_project_id;
       let createdBinding = false;
@@ -75,7 +90,7 @@ export const pushPackTool = defineTool({
         createdBinding = true;
       }
       if (createdBinding) {
-        await fs.writeFile(
+        await writeFileAtomic(
           cfgPath,
           JSON.stringify(
             { ...wsCfg, backend_workspace_id: wsId, backend_project_id: projectId },
@@ -87,7 +102,6 @@ export const pushPackTool = defineTool({
       }
 
       const rev = await client.createRevision(wsId, projectId, { kind, author });
-      const payloads = await readDocPack(ws);
       let screenshots: { uploaded: number; skipped: number } | undefined;
       if (payloads.screenshots) {
         screenshots = await uploadScreenshotBlobs(ws, payloads.screenshots, client);

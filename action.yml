@@ -34,7 +34,12 @@ runs:
       shell: bash
       env:
         DOCSXAI_VERSION: ${{ inputs.version }}
-      run: npm install --global "docsxai@${DOCSXAI_VERSION}"
+      run: |
+        if [[ -z "$DOCSXAI_VERSION" || "$DOCSXAI_VERSION" == -* ]]; then
+          echo "::error::Invalid version input" >&2
+          exit 2
+        fi
+        npm install --global --ignore-scripts -- "docsxai@${DOCSXAI_VERSION}"
     - name: Install Chromium
       shell: bash
       run: npx playwright-core install --with-deps chromium
@@ -44,8 +49,16 @@ runs:
         WORKSPACE: ${{ inputs.workspace }}
         BASE_URL: ${{ inputs.base-url }}
       run: |
+        if [[ -z "$WORKSPACE" || "$WORKSPACE" == -* ]]; then
+          echo "::error::Invalid workspace input" >&2
+          exit 2
+        fi
+        if [[ -n "$BASE_URL" && "$BASE_URL" == -* ]]; then
+          echo "::error::Invalid base-url input" >&2
+          exit 2
+        fi
         if [ -n "$BASE_URL" ]; then
-          docsxai run "$WORKSPACE" --base-url "$BASE_URL"
+          docsxai run "$WORKSPACE" --base-url="$BASE_URL"
         else
           docsxai run "$WORKSPACE"
         fi
@@ -57,14 +70,31 @@ runs:
         BASELINE: ${{ inputs.baseline }}
         FAIL_ON: ${{ inputs.fail-on }}
       run: |
+        if [[ -z "$WORKSPACE" || "$WORKSPACE" == -* ]]; then
+          echo "::error::Invalid workspace input" >&2
+          exit 2
+        fi
+        if [[ -z "$BASELINE" || "$BASELINE" == -* || "$BASELINE" == /* || "$BASELINE" =~ (^|[\\/])\.\.([\\/]|$) ]]; then
+          echo "::error::Invalid baseline input" >&2
+          exit 2
+        fi
+        if [[ "$FAIL_ON" != "warn" && "$FAIL_ON" != "fail" ]]; then
+          echo "::error::Invalid fail-on input (expected warn or fail)" >&2
+          exit 2
+        fi
         report="$RUNNER_TEMP/docsxai-drift.md"
         code=0
         docsxai diff "$WORKSPACE" --against "$WORKSPACE/$BASELINE" --format md --fail-on "$FAIL_ON" > "$report" || code=$?
         cat "$report" >> "$GITHUB_STEP_SUMMARY"
         echo "report=$report" >> "$GITHUB_OUTPUT"
         echo "code=$code" >> "$GITHUB_OUTPUT"
+        if [ -s "$report" ]; then
+          echo "has_report=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "has_report=false" >> "$GITHUB_OUTPUT"
+        fi
     - name: Comment on the pull request
-      if: inputs.comment == 'true' && github.event_name == 'pull_request'
+      if: inputs.comment == 'true' && github.event_name == 'pull_request' && (steps.diff.outputs.code == '0' || steps.diff.outputs.code == '1') && steps.diff.outputs.has_report == 'true'
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}

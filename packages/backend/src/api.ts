@@ -284,7 +284,11 @@ export const WEBHOOK_SECRET_ENV_RE = /^DOCSX_WEBHOOK_SECRET(_[A-Z0-9_]+)?$/;
 export function parseWebhookConfig(v: unknown): WebhookConfig | string {
   if (typeof v !== "object" || v === null || Array.isArray(v)) return "body must be a JSON object";
   const c = v as Record<string, unknown>;
-  if (typeof c.repo !== "string" || !REPO_RE.test(c.repo)) {
+  if (
+    typeof c.repo !== "string" ||
+    !REPO_RE.test(c.repo) ||
+    c.repo.split("/").some((seg) => seg === "." || seg === "..")
+  ) {
     return 'repo must be "owner/name"';
   }
   if (!Array.isArray(c.events) || c.events.length === 0) {
@@ -347,6 +351,7 @@ export function isAuthCacheEnvelope(v: unknown): v is AuthCacheEnvelope {
     e.ciphertext.length > 0 &&
     typeof e.tag === "string" &&
     e.tag.length > 0 &&
-    (e.expires_at === undefined || typeof e.expires_at === "number")
+    (e.expires_at === undefined ||
+      (typeof e.expires_at === "number" && Number.isFinite(e.expires_at)))
   );
 }

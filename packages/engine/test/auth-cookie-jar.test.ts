@@ -181,4 +181,43 @@ describe("fetchCollectingCookies (against the JSON login fixture)", () => {
       fetchCollectingCookies(`${server.url}/loop`, {}, { maxRedirects: 1 }),
     ).rejects.toThrow(/exceeded 1 hops/);
   });
+
+  it("ignores Set-Cookie headers whose Domain attribute does not match the request host", () => {
+    expect(
+      parseSetCookie("sid=evil; Domain=evil.example", new URL("https://app.example/")),
+    ).toBeNull();
+    expect(
+      parseSetCookie("sid=ok; Domain=app.example", new URL("https://sub.app.example/")),
+    ).not.toBeNull();
+  });
+
+  it("refuses non-http(s) redirect schemes and strips credentials across origins", async () => {
+    const seen: Array<{ url: string; headers: Record<string, string> }> = [];
+    const fakeFetch = (async (input: string | URL, init?: RequestInit) => {
+      const u = String(input);
+      seen.push({ url: u, headers: (init?.headers ?? {}) as Record<string, string> });
+      if (u === "https://a.example/start") {
+        return new Response(null, { status: 307, headers: { location: "https://b.example/next" } });
+      }
+      return new Response("ok", { status: 200 });
+    }) as typeof fetch;
+
+    await fetchCollectingCookies(
+      "https://a.example/start",
+      { headers: { authorization: "Bearer secret", cookie: "a=1", accept: "text/plain" } },
+      { fetchImpl: fakeFetch },
+    );
+    expect(seen[1]!.headers.authorization).toBeUndefined();
+    expect(seen[1]!.headers.cookie).toBeUndefined();
+    expect(seen[1]!.headers.accept).toBe("text/plain");
+
+    const badSchemeFetch = (async () =>
+      new Response(null, {
+        status: 302,
+        headers: { location: "file:///etc/passwd" },
+      })) as typeof fetch;
+    await expect(
+      fetchCollectingCookies("https://a.example/start", {}, { fetchImpl: badSchemeFetch }),
+    ).rejects.toThrow(/disallowed scheme/);
+  });
 });

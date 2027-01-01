@@ -27,6 +27,7 @@ export interface GitBookPublishConfig {
 }
 
 function optionalString(raw: Record<string, unknown>, key: string): string | undefined {
+  if (!Object.hasOwn(raw, key)) return undefined;
   const v = raw[key];
   return typeof v === "string" && v.length > 0 ? v : undefined;
 }
@@ -53,7 +54,7 @@ export function parseConfig(
     base_url: assertGitBookBaseUrl(optionalString(raw, "base_url") ?? DEFAULT_GITBOOK_URL, options),
     ...(parent ? { parent_page_id: parent } : {}),
     ...(prefix ? { title_prefix: prefix } : {}),
-    ...(raw["force"] === true ? { force: true } : {}),
+    ...(Object.hasOwn(raw, "force") && raw["force"] === true ? { force: true } : {}),
     ...(manifest ? { manifest_page_id: manifest } : {}),
   };
 }

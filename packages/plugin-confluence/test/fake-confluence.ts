@@ -57,6 +57,10 @@ export interface FakeConfluence {
   failAttachmentUploads: boolean;
   /** Count of POSTs to the read-only v2 attachments resource (each one got a 405). */
   v2UploadAttempts: number;
+  /** Optional page size for paginated attachment listings (sets `_links.next`). */
+  attachmentPageSize?: number;
+  /** Optional override for `_links.next` returned by attachment listings. */
+  attachmentNextLink?: string;
   close(): Promise<void>;
 }
 
@@ -338,7 +342,26 @@ export async function startFakeConfluence(): Promise<FakeConfluence> {
           attachments.set(page.id, atts);
 
           if (req.method === "GET") {
-            sendJson(200, { results: [...atts.values()] });
+            const all = [...atts.values()];
+            if (state.attachmentNextLink !== undefined) {
+              sendJson(200, { results: all, _links: { next: state.attachmentNextLink } });
+              return;
+            }
+            if (state.attachmentPageSize && state.attachmentPageSize > 0) {
+              const offset = Number(url.searchParams.get("cursor") ?? "0");
+              const slice = all.slice(offset, offset + state.attachmentPageSize);
+              const nextOffset = offset + state.attachmentPageSize;
+              const next =
+                nextOffset < all.length
+                  ? `/wiki/api/v2/pages/${encodeURIComponent(page.id)}/attachments?limit=${state.attachmentPageSize}&cursor=${nextOffset}`
+                  : undefined;
+              sendJson(200, {
+                results: slice,
+                ...(next ? { _links: { next } } : {}),
+              });
+              return;
+            }
+            sendJson(200, { results: all });
             return;
           }
           if (req.method === "POST") {

@@ -8,6 +8,7 @@ import type { RendererContext, RendererPlugin, RendererResult } from "@docsxai/e
 import { buildStarlightSite, emitStarlightSite, type StarlightSiteConfig } from "@docsxai/viewer";
 
 function stringOpt(config: Record<string, unknown>, key: string): string | undefined {
+  if (!Object.hasOwn(config, key)) return undefined;
   const v = config[key];
   return typeof v === "string" && v.trim() !== "" ? v : undefined;
 }
@@ -18,6 +19,9 @@ export function createStarlightRenderer(): RendererPlugin {
       const title = stringOpt(ctx.config, "title");
       const accent = stringOpt(ctx.config, "accent");
       const logo = stringOpt(ctx.config, "logo");
+      if (logo !== undefined && logo.includes("\0")) {
+        throw new Error("starlight: config.logo must not contain null bytes");
+      }
       const lang = stringOpt(ctx.config, "lang");
       const config: StarlightSiteConfig = {
         ...(title !== undefined ? { title } : {}),
@@ -36,7 +40,7 @@ export function createStarlightRenderer(): RendererPlugin {
       ctx.log.info(`emitted ${String(emitted.files.length)} file(s) to ${ctx.outDir}`);
       const outputs = emitted.files.map((f) => path.join(ctx.outDir, f));
 
-      if (ctx.config["build"] === true) {
+      if (Object.hasOwn(ctx.config, "build") && ctx.config["build"] === true) {
         const built = await buildStarlightSite({ siteDir: ctx.outDir });
         if (!built.ok) {
           ctx.log.error(`astro build failed\n${built.stderr}`);

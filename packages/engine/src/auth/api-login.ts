@@ -39,7 +39,7 @@ export type ApiLoginOptions = z.infer<typeof ApiLoginOptions>;
 export function getJsonPath(value: unknown, dottedPath: string): unknown {
   let cur: unknown = value;
   for (const segment of dottedPath.split(".")) {
-    if (cur === null || typeof cur !== "object") return undefined;
+    if (cur === null || typeof cur !== "object" || !Object.hasOwn(cur, segment)) return undefined;
     cur = (cur as Record<string, unknown>)[segment];
   }
   return cur;

@@ -1426,4 +1426,41 @@ describe("adf to notion blocks", () => {
     expect(JSON.stringify(adfToBlocks(doc(content), noImages))).toBe(once);
     expect(createHash("sha256").update(once).digest("hex")).toHaveLength(64);
   });
+
+  it("drops links containing control characters in adfToBlocks", () => {
+    const blocks = adfToBlocks(
+      doc([
+        {
+          type: "paragraph",
+          content: [
+            {
+              type: "text",
+              text: "click",
+              marks: [{ type: "link", attrs: { href: "https://example.com/\nfoo" } }],
+            },
+          ],
+        },
+      ]),
+      noImages,
+    );
+    expect(JSON.stringify(blocks)).not.toContain("https://example.com/");
+  });
+
+  it("rejects repeated next_cursor cycles in readChildren", async () => {
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = async () =>
+      new Response(JSON.stringify({ results: [], has_more: true, next_cursor: "loop-cursor" }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    try {
+      const client = new NotionClient("http://127.0.0.1:1/v1", "t", (s) => s, {
+        allowLoopbackHttp: true,
+        minIntervalMs: 0,
+      });
+      await expect(client.readChildren(randomUUID())).rejects.toThrow(/repeated next_cursor/);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
 });
