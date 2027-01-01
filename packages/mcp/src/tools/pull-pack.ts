@@ -1,9 +1,10 @@
 // pull_pack: fetch a revision's artifacts from the backend back into the workspace files.
 
+import { promises as fs } from "node:fs";
 import {
   createBackendClient,
   fetchScreenshotBlobs,
-  loadWorkspaceConfig,
+  resolveWorkspacePath,
   UnsafePackNameError,
   writeDocPack,
   type DocPackPayloads,
@@ -23,6 +24,37 @@ const KNOWN_ARTIFACTS: readonly RevisionArtifact[] = [
   "locators",
 ];
 
+const BINDING_KEYS = ["backend_url", "backend_workspace_id", "backend_project_id"] as const;
+
+/**
+ * The backend keys of `.docsxai.json`, without asking for its `schema` marker: push_pack writes the
+ * ids into a file that lacks one, so a pull has to read them back. A missing or invalid file has no
+ * keys; other read errors are thrown.
+ */
+async function readBinding(
+  ws: string,
+): Promise<Partial<Record<(typeof BINDING_KEYS)[number], string>>> {
+  let text: string;
+  try {
+    text = await fs.readFile(resolveWorkspacePath(ws, ".docsxai.json"), "utf8");
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return {};
+    throw e;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return {};
+  }
+  if (parsed === null || typeof parsed !== "object") return {};
+  const cfg = parsed as Record<string, unknown>;
+  return Object.fromEntries(
+    BINDING_KEYS.filter((k) => typeof cfg[k] === "string").map((k) => [k, cfg[k]]),
+  );
+}
+
 export const pullPackTool = defineTool({
   name: "pull_pack",
   title: "Pull a doc-pack revision from the backend",
@@ -40,11 +72,9 @@ export const pullPackTool = defineTool({
   },
   async handler(args, ctx) {
     const ws = await requireWorkspace(args.workspace, ctx);
-    const wsCfg = await loadWorkspaceConfig(ws);
-    if (!wsCfg?.backend_url || !wsCfg.backend_workspace_id || !wsCfg.backend_project_id) {
-      const missing = (
-        ["backend_url", "backend_workspace_id", "backend_project_id"] as const
-      ).filter((k) => !wsCfg?.[k]);
+    const wsCfg = await readBinding(ws);
+    if (!wsCfg.backend_url || !wsCfg.backend_workspace_id || !wsCfg.backend_project_id) {
+      const missing = BINDING_KEYS.filter((k) => !wsCfg[k]);
       return fail(
         `the workspace is not bound to a backend: .docsxai.json has no ${missing.join(", ")}`,
         "set backend_url in .docsxai.json and run push_pack, which creates the workspace and " +
