@@ -325,7 +325,7 @@ docsxai export playwright "$WORKSPACE"    # one self-contained .spec.ts per flow
 
 Each spec carries the resolved `extends` chain: locators as consts, steps as Playwright actions, `success` criteria as `expect()` assertions, the `environment` block as `test.use()` (+ `page.clock.setFixedTime` for a frozen clock), and `optional` steps wrapped in try/catch. Drop the specs into the app team's Playwright suite as a regression tripwire, and regenerate instead of hand-editing (the header says so; the flow-file stays the source of truth).
 
-`export playwright` and `export adf` leave out a flow file, step markdown file or screenshot that is a symlink to a file outside the workspace (a symlink to a file inside it still works), and `zip` and `push` skip those the same way.
+`export playwright` and `export adf` leave out a flow file, step markdown file or screenshot that is a symlink to a file outside the workspace (a symlink to a file inside it still works), and `zip` and `push` skip those the same way. A file that is there but cannot be read stops all four with its path.
 
 ## Publishing the docs (optional)
 

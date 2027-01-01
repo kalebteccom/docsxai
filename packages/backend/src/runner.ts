@@ -70,6 +70,21 @@ export function resolveEngineBin(env: NodeJS.ProcessEnv = process.env): string {
   return ENGINE_BIN_NAME;
 }
 
+/**
+ * Replaces the temp workspace's path in a text. Run history and pull request comments are read by
+ * people without access to the server, and the engine's last line can be a command naming the path.
+ */
+function pathHider(workspaceDir: string): (text: string) => string {
+  const real = fs.realpathSync(workspaceDir);
+  return (text) => text.replaceAll(real, "[workspace]").replaceAll(workspaceDir, "[workspace]");
+}
+
+/** Why a strategy threw, for run history. A file system error names server paths. */
+function strategyFailure(e: unknown): string {
+  if (typeof (e as NodeJS.ErrnoException).path === "string") return "server file system error";
+  return (e as Error).message;
+}
+
 /** Outcome of one engine invocation (before strategy routing). */
 export interface RunOutcome {
   ok: boolean;
@@ -166,6 +181,7 @@ export class SpawnRunner {
       this.recordFailedRun(job, rev, `workspace could not be materialized: ${reason}`);
       throw e;
     }
+    const hidePath = pathHider(workspaceDir);
     const started = Date.now();
     let outcome: RunOutcome;
     try {
@@ -173,7 +189,7 @@ export class SpawnRunner {
         env: webhookEngineEnv(env),
         cwd: workspaceDir,
       });
-      const lastLine = output.trim().split("\n").filter(Boolean).pop() ?? "";
+      const lastLine = hidePath(output.trim().split("\n").filter(Boolean).pop() ?? "");
       outcome = {
         ok: code === 0,
         exit_code: code,
@@ -205,9 +221,10 @@ export class SpawnRunner {
       strategyResult = {
         strategy: job.config.strategy,
         ok: false,
-        detail: `strategy failed: ${(e as Error).message}`,
+        detail: `strategy failed: ${strategyFailure(e)}`,
       };
     }
+    strategyResult = { ...strategyResult, detail: hidePath(strategyResult.detail) };
 
     try {
       store.appendRun(job.workspace_id, job.project_id, {

@@ -45,6 +45,13 @@ const DEFAULT_INCLUDES = ["flows/", "docs/", ".docsxai.json", "auth/strategy.yam
 const FIXED_MTIME = new Date(1980, 0, 1);
 const FIXED_LEVEL = 6;
 
+/**
+ * Entries looked at below linked directories before `zip` gives up. Directories that link to each
+ * other multiply: every path that reaches a directory is archived, and the number of paths grows
+ * with the factorial of the number of directories.
+ */
+const MAX_LINKED_ENTRIES = 10_000;
+
 function isExcluded(relPath: string, includeViewer: boolean): boolean {
   const segments = relPath.split("/");
   if (segments.includes(".auth")) return true;
@@ -56,20 +63,35 @@ function isExcluded(relPath: string, includeViewer: boolean): boolean {
   return base === ".DS_Store" || base.endsWith(".tmp");
 }
 
+interface Walk {
+  workspace: string;
+  realWorkspace: string;
+  includeViewer: boolean;
+  /** Workspace-relative paths of the files found so far. */
+  files: string[];
+  /** Entries looked at below a linked directory so far. */
+  linkedEntries: number;
+}
+
 async function collectFiles(
-  workspace: string,
-  realWorkspace: string,
+  walk: Walk,
   relDir: string,
-  includeViewer: boolean,
   /** Real paths of the directories being walked, root first. A link back to one of them is a cycle. */
   openRealDirs: ReadonlySet<string>,
-  out: string[],
+  /** Whether a directory link leads to `relDir`. */
+  viaLink: boolean,
 ): Promise<void> {
+  const { workspace, realWorkspace, includeViewer } = walk;
   const entries = await fs.readdir(resolveWorkspacePath(workspace, relDir), {
     withFileTypes: true,
   });
   entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   for (const entry of entries) {
+    if (viaLink && ++walk.linkedEntries > MAX_LINKED_ENTRIES) {
+      throw new ZipError(
+        `more than ${MAX_LINKED_ENTRIES} entries are reached through directory links in ${workspace}`,
+      );
+    }
     const rel = relDir ? `${relDir}/${entry.name}` : entry.name;
     if (isExcluded(rel, includeViewer)) continue;
     const lexical = resolveWorkspacePath(workspace, rel);
@@ -91,9 +113,9 @@ async function collectFiles(
     if (stat.isDirectory()) {
       if (openRealDirs.has(realTarget)) continue;
       const open = new Set([...openRealDirs, realTarget]);
-      await collectFiles(workspace, realWorkspace, rel, includeViewer, open, out);
+      await collectFiles(walk, rel, open, viaLink || entry.isSymbolicLink());
     } else if (stat.isFile()) {
-      out.push(rel);
+      walk.files.push(rel);
     }
   }
 }
@@ -114,7 +136,8 @@ export async function zipDocPack(opts: ZipOptions): Promise<ZipResult> {
 
   const realWorkspace = await fs.realpath(workspace);
   const includesAll = includeViewer ? [...DEFAULT_INCLUDES, ".viewer/"] : DEFAULT_INCLUDES;
-  const files: string[] = [];
+  const walk: Walk = { workspace, realWorkspace, includeViewer, files: [], linkedEntries: 0 };
+  const { files } = walk;
   let anyIncludePresent = false;
   for (const inc of includesAll) {
     const rel = inc.endsWith("/") ? inc.slice(0, -1) : inc;
@@ -140,7 +163,8 @@ export async function zipDocPack(opts: ZipOptions): Promise<ZipResult> {
     anyIncludePresent = true;
     if (stat.isDirectory()) {
       const open = new Set([realWorkspace, realTarget]);
-      await collectFiles(workspace, realWorkspace, rel, includeViewer, open, files);
+      const viaLink = (await fs.lstat(lexical)).isSymbolicLink();
+      await collectFiles(walk, rel, open, viaLink);
     } else files.push(rel);
   }
   if (!anyIncludePresent) {

@@ -6,7 +6,6 @@
 // sha256 manifest; `uploadScreenshotBlobs` / `fetchScreenshotBlobs` move the bytes.
 
 import { createHash } from "node:crypto";
-import { promises as fs } from "node:fs";
 import type {
   AnnotationsPayload,
   BlobRef,
@@ -19,6 +18,7 @@ import { writeFilesTransactional, type StagedFile } from "./atomic-write.js";
 import { FlowName } from "./doc-pack.js";
 import { findCaseCollision, hasTrailingDot, isWindowsDeviceName } from "./flow-name-rules.js";
 import {
+  listDirInside,
   readFileInside,
   resolveWorkspacePath,
   resolveWorkspacePathReal,
@@ -33,7 +33,10 @@ export interface DocPackPayloads {
   locators: LocatorsPayload | null;
 }
 
-/** Read the workspace's doc pack from disk into the per-artifact payload shape the backend accepts. */
+/**
+ * Read the workspace's doc pack from disk into the per-artifact payload shape the backend accepts.
+ * Throws on a pack file or directory that is there but cannot be read.
+ */
 export async function readDocPack(workspace: string): Promise<DocPackPayloads> {
   return {
     flows: await readFlows(workspace),
@@ -48,9 +51,7 @@ const readInsideText = async (workspace: string, ...segments: string[]): Promise
   (await readFileInside(workspace, ...segments))?.toString("utf8") ?? null;
 
 async function readFlows(workspace: string): Promise<FlowsPayload | null> {
-  const dir = resolveWorkspacePath(workspace, "flows");
-  const entries = await fs.readdir(dir).catch(() => null);
-  if (!entries) return null;
+  const entries = (await listDirInside(workspace, "flows")).map((e) => e.name);
   const yamls = entries.filter((e) => e.endsWith(".flow.yaml")).sort();
   if (yamls.length === 0) return null;
   const files: Record<string, string> = {};
@@ -67,16 +68,12 @@ async function readFlows(workspace: string): Promise<FlowsPayload | null> {
  * `<flow>/<variant>` (a flow with a `matrix` writes there). A directory without outputs is harmless.
  */
 async function outputDirs(workspace: string): Promise<string[]> {
-  const docsDir = resolveWorkspacePath(workspace, "docs");
-  const flows = await fs.readdir(docsDir, { withFileTypes: true }).catch(() => []);
   const dirs: string[] = [];
-  for (const ent of flows) {
+  for (const ent of await listDirInside(workspace, "docs")) {
     if (!ent.isDirectory()) continue;
     dirs.push(ent.name);
-    const subs = await fs
-      .readdir(resolveWorkspacePath(workspace, "docs", ent.name), { withFileTypes: true })
-      .catch(() => []);
-    for (const sub of subs) if (sub.isDirectory()) dirs.push(`${ent.name}/${sub.name}`);
+    for (const sub of await listDirInside(workspace, "docs", ent.name))
+      if (sub.isDirectory()) dirs.push(`${ent.name}/${sub.name}`);
   }
   return dirs.sort();
 }
@@ -100,9 +97,7 @@ async function readAnnotations(workspace: string): Promise<AnnotationsPayload | 
 async function readScreenshots(workspace: string): Promise<ScreenshotsPayload | null> {
   const files: Record<string, BlobRef> = {};
   for (const dir of await outputDirs(workspace)) {
-    const screenDir = resolveWorkspacePath(workspace, "docs", dir, "screenshots");
-    const shots = await fs.readdir(screenDir).catch(() => null);
-    if (!shots) continue;
+    const shots = (await listDirInside(workspace, "docs", dir, "screenshots")).map((e) => e.name);
     for (const f of shots.sort()) {
       if (!/\.(png|jpg|jpeg|webp)$/i.test(f)) continue;
       const buf = await readFileInside(workspace, "docs", dir, "screenshots", f);

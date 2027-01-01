@@ -7,7 +7,7 @@
 //
 // `docsxai init <dir> --app-url <url>` scaffolds one; `--persist tmp` puts it in a throwaway temp dir.
 
-import { promises as fs } from "node:fs";
+import { promises as fs, type Dirent } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { stringify as stringifyYaml } from "yaml";
@@ -75,10 +75,13 @@ export async function resolveWorkspacePathReal(
   return resolved;
 }
 
+const errorCode = (e: unknown): string | undefined => (e as NodeJS.ErrnoException).code;
+
 /**
  * The bytes of a workspace file, or `null` when it is missing or reaches outside the workspace
  * through a symlink. For reads whose content leaves the machine (a push, an export): a linked
- * file must not be read.
+ * file must not be read. A file that is there but cannot be read throws, so the caller does not
+ * report a pack without it as complete.
  */
 export async function readFileInside(
   workspaceDir: string,
@@ -91,7 +94,33 @@ export async function readFileInside(
     if (e instanceof WorkspacePathEscapeError) return null;
     throw e;
   }
-  return fs.readFile(abs).catch(() => null);
+  try {
+    return await fs.readFile(abs);
+  } catch (e) {
+    if (errorCode(e) === "ENOENT" || errorCode(e) === "ENOTDIR") return null;
+    // Node's message for a directory names no path.
+    if (errorCode(e) === "EISDIR") {
+      throw new Error(`${abs} is a directory, not a file`, { cause: e });
+    }
+    throw e;
+  }
+}
+
+/**
+ * The entries of a workspace directory. Empty when it is missing or reaches outside the workspace
+ * through a symlink; a directory that is there but cannot be listed throws.
+ */
+export async function listDirInside(
+  workspaceDir: string,
+  ...segments: string[]
+): Promise<Dirent[]> {
+  try {
+    const abs = await resolveWorkspacePathReal(workspaceDir, ...segments);
+    return await fs.readdir(abs, { withFileTypes: true });
+  } catch (e) {
+    if (e instanceof WorkspacePathEscapeError || errorCode(e) === "ENOENT") return [];
+    throw e;
+  }
 }
 
 /**
@@ -99,17 +128,16 @@ export async function readFileInside(
  * symlink to somewhere outside the workspace is left out.
  */
 export async function listFlowNamesInside(workspaceDir: string): Promise<string[]> {
-  const entries = await fs
-    .readdir(resolveWorkspacePath(workspaceDir, "flows"))
-    .catch(() => [] as string[]);
   const names: string[] = [];
-  for (const e of entries) {
-    if (!e.endsWith(".flow.yaml")) continue;
-    const abs = await resolveWorkspacePathReal(workspaceDir, "flows", e).catch((err: unknown) => {
-      if (err instanceof WorkspacePathEscapeError) return null;
-      throw err;
-    });
-    if (abs !== null) names.push(e.slice(0, -".flow.yaml".length));
+  for (const { name } of await listDirInside(workspaceDir, "flows")) {
+    if (!name.endsWith(".flow.yaml")) continue;
+    const abs = await resolveWorkspacePathReal(workspaceDir, "flows", name).catch(
+      (err: unknown) => {
+        if (err instanceof WorkspacePathEscapeError) return null;
+        throw err;
+      },
+    );
+    if (abs !== null) names.push(name.slice(0, -".flow.yaml".length));
   }
   return names.sort();
 }

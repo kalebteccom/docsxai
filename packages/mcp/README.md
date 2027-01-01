@@ -136,13 +136,14 @@ order and the result convention) with the tool list.
 Arguments are camelCase and follow the CLI: `flow` is `--flow`, `baseUrl` is `--base-url`,
 `startFrom` and `stopAfter` are `--start-from` and `--stop-after`, `out` is `--out`, `includeViewer`
 is `--include-viewer`. `workspace` is the CLI's `<workspace-dir>`; `init_workspace` calls the same
-thing `dir`. Not every CLI flag has an argument (`variant` for matrix flows, `--pause` and
+thing `dir`. Not every CLI flag has an argument (`--variant` of `run` and `diagnose`, `--pause` and
 `--verify-determinism` have none), and `style_check` scans by default where `docsxai style` needs
 `--check`.
 
 The tools do not expand a flow's `matrix:`: `run_flows` reports such a flow as failed (`runFlow`
 refuses an unexpanded matrix) and `diagnose_halt` has no `variant` argument. Run those flows with
-`docsxai run`, and diagnose them with `docsxai diagnose --variant <id>`.
+`docsxai run`, and diagnose them with `docsxai diagnose --variant <id>`. Their output can be read:
+`get_run_artifacts` lists it per variant under `variants`, and `get_annotations` takes `variant`.
 
 ## Environment variables
 

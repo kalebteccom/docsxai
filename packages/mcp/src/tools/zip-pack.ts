@@ -64,7 +64,11 @@ export const zipPackTool = defineTool({
       if (e instanceof ZipError) {
         return fail(
           e.message,
-          "the workspace needs flows/ or docs/ (run_flows creates docs/ output); check `workspace`, then retry",
+          /directory links/.test(e.message)
+            ? "remove links between directories under flows/ and docs/, then retry"
+            : /is a directory/.test(e.message)
+              ? "pass `out` as a .zip file path, then retry"
+              : "the workspace needs flows/ or docs/ (run_flows creates docs/ output); check `workspace`, then retry",
         );
       }
       throw e;

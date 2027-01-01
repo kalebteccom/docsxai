@@ -28,6 +28,11 @@ All notable changes to this project. Format loosely follows [Keep a Changelog](h
 - **A `plugins-lock.json` or plugin config that exists but can't be read stops plugin loading.** It used to count as absent. A plugin whose `register` file is outside its package is refused, and `constructor` and `prototype` are reserved plugin namespaces.
 - **MCP `push_pack` reads the pack before it creates a revision**, so a `docs/style.json` that is not valid JSON leaves no empty revision on the backend. `pull_pack` lists artifact names it doesn't know under `skippedArtifacts`.
 
+- **`push`, `export` and `style --check` stop on a file they cannot read.** A flow file, write-up, screenshot or directory that is there but cannot be read ends the command with its path and exit code 1. MCP `push_pack` does the same. Missing files and links out of the workspace are still left out.
+- **`zip` has a limit on directory links.** It stops with an error past 10,000 entries reached through directory links.
+- **Webhook run history and pull request comments name no server directory.** A publisher plugin directory that cannot be used is named by its position in the list, and the run's temp workspace shows as `[workspace]`.
+- **MCP tools read the output of a flow with a matrix.** `get_run_artifacts` lists it per variant under `variants`, and `get_annotations` takes a `variant` id.
+
 ### Security
 
 - **Hardening across the engine, backend, MCP server, publisher plugins and release scripts.** Pack, session and screenshot reads follow links only inside the workspace, session, token and backend data files are owner-only and replaced atomically, publisher responses have size limits, and link targets and error text are checked before they are written or printed.

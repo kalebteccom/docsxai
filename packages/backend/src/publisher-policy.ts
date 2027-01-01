@@ -29,23 +29,27 @@ const originOf = (o: string): string => {
   }
 };
 
-/** The configured plugin dirs. Throws on a relative entry. */
+/** The configured plugin dirs, in the order they are listed. */
 export function pluginDirs(env: NodeJS.ProcessEnv): string[] {
-  const dirs = (env[PLUGIN_DIRS_ENV] ?? "").split(path.delimiter).filter(Boolean);
-  for (const d of dirs) {
-    if (!path.isAbsolute(d)) throw new Error(`${PLUGIN_DIRS_ENV} entries must be absolute: ${d}`);
-  }
-  return dirs;
+  return (env[PLUGIN_DIRS_ENV] ?? "").split(path.delimiter).filter(Boolean);
 }
 
-/** Real path of the plugin's `register` module; throws when it leaves the plugin dir. */
-export function registerModulePath(dir: string, register: string): string {
+/**
+ * A publisher plugin directory that could not be used. The message ends up in run history, which
+ * project token holders read, so it gives the directory's position in the list and never a path.
+ */
+export class PublisherLoadError extends Error {
+  constructor(position: number, reason: string, cause?: unknown) {
+    super(`publisher plugin directory ${position} ${reason}`, { cause });
+    this.name = "PublisherLoadError";
+  }
+}
+
+/** Real path of the plugin's `register` module, or undefined when it leaves the plugin dir. */
+export function registerModulePath(dir: string, register: string): string | undefined {
   const root = fs.realpathSync(dir);
   const entry = fs.realpathSync(path.resolve(root, register));
-  if (!entry.startsWith(root + path.sep)) {
-    throw new Error(`${dir}: register "${register}" resolves outside the plugin directory`);
-  }
-  return entry;
+  return entry.startsWith(root + path.sep) ? entry : undefined;
 }
 
 /**

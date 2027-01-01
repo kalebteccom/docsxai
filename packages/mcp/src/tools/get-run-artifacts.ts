@@ -5,7 +5,7 @@ import { promises as fs } from "node:fs";
 import * as path from "node:path";
 import { resolveWorkspacePath } from "@docsxai/engine";
 import { z } from "zod";
-import { defineTool, ok, requireWorkspace, WORKSPACE_ARG } from "../shared.js";
+import { defineTool, listVariantDirs, ok, requireWorkspace, WORKSPACE_ARG } from "../shared.js";
 
 async function listPngs(dir: string): Promise<string[]> {
   try {
@@ -27,13 +27,29 @@ async function exists(p: string): Promise<boolean> {
   }
 }
 
+/** The artifact paths in one output directory: `docs/<flow>` or `docs/<flow>/<variant>`. */
+async function listOutput(ws: string, ...segments: string[]) {
+  const at = (...rest: string[]) => resolveWorkspacePath(ws, "docs", ...segments, ...rest);
+  const annotations = at("annotations.json");
+  const writeUps = (await fs.readdir(at()).catch(() => [] as string[]))
+    .filter((e) => e.endsWith(".md"))
+    .sort()
+    .map((e) => at(e));
+  return {
+    ...((await exists(annotations)) ? { annotations } : {}),
+    screenshots: await listPngs(at("screenshots")),
+    halts: await listPngs(at("halts")),
+    writeUps,
+  };
+}
+
 export const getRunArtifactsTool = defineTool({
   name: "get_run_artifacts",
   title: "List run artifact paths",
   description:
     "List what a run left on disk, per flow: annotations.json, screenshots, halt screenshots " +
     "and step write-ups, plus the workspace's style.yaml, locators.yaml and viewer index when " +
-    "they exist. Use it to find a halt screenshot after run_flows, or to see which flows have " +
+    "they exist. A flow with a matrix lists the same per variant under `variants`. Use it to find a halt screenshot after run_flows, or to see which flows have " +
     "output at all. Returns absolute paths only, never file contents; read the ones you need. " +
     "A flow with no output yet is left out, and `hint` says so when none has output.",
   inputSchema: {
@@ -61,18 +77,14 @@ export const getRunArtifactsTool = defineTool({
 
     const flows = [];
     for (const name of flowDirs) {
-      const flowDir = resolveWorkspacePath(ws, "docs", name);
-      const annotations = resolveWorkspacePath(ws, "docs", name, "annotations.json");
-      const writeUps = (await fs.readdir(flowDir).catch(() => [] as string[]))
-        .filter((e) => e.endsWith(".md"))
-        .sort()
-        .map((e) => resolveWorkspacePath(ws, "docs", name, e));
+      const variants = [];
+      for (const variant of await listVariantDirs(ws, name)) {
+        variants.push({ variant, ...(await listOutput(ws, name, variant)) });
+      }
       flows.push({
         flow: name,
-        ...((await exists(annotations)) ? { annotations } : {}),
-        screenshots: await listPngs(resolveWorkspacePath(ws, "docs", name, "screenshots")),
-        halts: await listPngs(resolveWorkspacePath(ws, "docs", name, "halts")),
-        writeUps,
+        ...(await listOutput(ws, name)),
+        ...(variants.length > 0 ? { variants } : {}),
       });
     }
 

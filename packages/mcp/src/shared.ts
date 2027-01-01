@@ -6,6 +6,7 @@ import { promises as fs } from "node:fs";
 import * as path from "node:path";
 import {
   FlowFileError,
+  listDirInside,
   parseFlowFile,
   resolveFlowExtends,
   resolveWorkspacePath,
@@ -162,6 +163,22 @@ export async function listFlowFiles(workspace: string): Promise<string[]> {
     }
   }
   return out.sort();
+}
+
+const VARIANT_OUTPUT = new Set(["annotations.json", "screenshots", "halts"]);
+
+/**
+ * The variants a flow with a matrix has output for: the directories below `docs/<flow>/` that hold
+ * what a run writes, sorted. Empty for a flow without a matrix.
+ */
+export async function listVariantDirs(workspace: string, flow: string): Promise<string[]> {
+  const names: string[] = [];
+  for (const entry of await listDirInside(workspace, "docs", flow)) {
+    if (!entry.isDirectory()) continue;
+    const files = await listDirInside(workspace, "docs", flow, entry.name);
+    if (files.some((f) => VARIANT_OUTPUT.has(f.name))) names.push(entry.name);
+  }
+  return names.sort();
 }
 
 /** Parse every flow-file in the workspace into a name → FlowFile map (extends NOT resolved). */

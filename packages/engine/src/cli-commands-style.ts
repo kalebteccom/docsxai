@@ -74,7 +74,11 @@ export async function cmdStyle(args: string[]): Promise<number> {
 
   let hits: Awaited<ReturnType<typeof scanWorkspaceForJargon>> = [];
   if (check) {
-    hits = await scanWorkspaceForJargon(projectDir, style);
+    try {
+      hits = await scanWorkspaceForJargon(projectDir, style);
+    } catch (e) {
+      return styleFsFailure(e);
+    }
   }
 
   if (format === "json") {

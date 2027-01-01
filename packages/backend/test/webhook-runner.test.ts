@@ -168,6 +168,43 @@ describe("SpawnRunner", () => {
     expect(runs[0]!.summary).toContain("wiki down");
   });
 
+  it("keeps the temp workspace's path out of the summary and the strategy detail", async () => {
+    const { store, ws, project, job } = seed();
+    const seen: string[] = [];
+    const runner = new SpawnRunner({
+      store,
+      engineBin: FAKE_BIN,
+      env: { ...process.env, FAKE_ENGINE_EXIT: "1", FAKE_ENGINE_NEXT: "1" },
+      strategy: (_job, outcome) => {
+        seen.push(outcome.summary);
+        return Promise.reject(new Error(`no page in ${outcome.workspace_dir}/docs`));
+      },
+    });
+    const outcome = await runner.executeRun(job);
+    const history = store.listRuns(ws.id, project.id)[0]!.summary;
+    expect(seen[0]).toContain("docsxai diagnose [workspace] --flow f");
+    expect(history).toContain("no page in [workspace]/docs");
+    for (const text of [...seen, history]) {
+      expect(text).not.toContain(path.basename(outcome.workspace_dir));
+    }
+  });
+
+  it("records a strategy's file system error without its path", async () => {
+    const { store, ws, project, job } = seed();
+    const runner = new SpawnRunner({
+      store,
+      engineBin: FAKE_BIN,
+      strategy: async () => {
+        await fs.promises.readFile("/srv/docsxai-private/config.json");
+        return { strategy: "fake", ok: true, detail: "unreachable" };
+      },
+    });
+    await runner.executeRun(job);
+    const history = store.listRuns(ws.id, project.id)[0]!.summary;
+    expect(history).toContain("strategy failed: server file system error");
+    expect(history).not.toContain("/srv");
+  });
+
   it("runs against a pinned (non-head) revision id", async () => {
     const { store, ws, project, rev } = seed();
     // Move head past the pinned revision.

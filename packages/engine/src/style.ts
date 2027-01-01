@@ -10,7 +10,7 @@ import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { writeFileAtomic } from "./atomic-write.js";
 import { StyleArtifact } from "./doc-pack.js";
 import { toPosix } from "./posix-path.js";
-import { readFileInside, resolveWorkspacePath } from "./workspace.js";
+import { listDirInside, readFileInside, resolveWorkspacePath } from "./workspace.js";
 
 export class StyleError extends Error {
   constructor(
@@ -153,9 +153,8 @@ export async function scanWorkspaceForJargon(
   workspace: string,
   style: StyleArtifact,
 ): Promise<JargonHit[]> {
-  const docsRoot = resolveWorkspacePath(workspace, "docs");
-  const flows = [...(await fs.readdir(docsRoot, { withFileTypes: true }).catch(() => []))].sort(
-    (a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0),
+  const flows = (await listDirInside(workspace, "docs")).sort((a, b) =>
+    a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
   );
   const categories = style.pruning_rules ?? [];
   if (categories.length === 0) return [];
@@ -163,9 +162,8 @@ export async function scanWorkspaceForJargon(
   const hits: JargonHit[] = [];
   for (const ent of flows) {
     if (!ent.isDirectory()) continue;
-    const flowDir = resolveWorkspacePath(workspace, "docs", ent.name);
-    const files = await fs.readdir(flowDir).catch(() => []);
-    for (const f of [...files].sort()) {
+    const files = (await listDirInside(workspace, "docs", ent.name)).map((e) => e.name);
+    for (const f of files.sort()) {
       if (!f.endsWith(".md")) continue;
       const abs = resolveWorkspacePath(workspace, "docs", ent.name, f);
       const rel = toPosix(path.relative(path.resolve(workspace), abs));
