@@ -30,7 +30,7 @@ All notable changes to this project. Format loosely follows [Keep a Changelog](h
 
 - **`push`, `export` and `style --check` stop on a file they cannot read.** A flow file, write-up, screenshot or directory that is there but cannot be read ends the command with its path and exit code 1. MCP `push_pack` and `style_check` do the same. Missing files and links out of the workspace are still left out.
 - **`zip` has a limit on directory links.** It stops with an error past 10,000 entries reached through directory links.
-- **Webhook run history and pull request comments name no server directory.** A publisher plugin directory that cannot be used is named by its position in the list, the run's temp workspace shows as `[workspace]` and any other absolute path as `[path]`. The backend writes the full message of a strategy that failed to its error output.
+- **Webhook run history and pull request comments hide server paths.** A publisher plugin directory that cannot be used is named by its position in the list, the run's temp workspace shows as `[workspace]` and any other absolute path as `[path]`. An unquoted path with spaces can show in part. The backend writes the full message of a strategy that failed to its error output.
 - **MCP tools read the output of a flow with a matrix.** `get_run_artifacts` lists it per variant under `variants`, and `get_annotations` takes a `variant` id.
 
 ### Security

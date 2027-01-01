@@ -88,7 +88,9 @@ export async function loadStyle(workspace: string): Promise<StyleArtifact | null
   try {
     text = await fs.readFile(yamlPath, "utf8");
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
+    const { code } = e as NodeJS.ErrnoException;
+    if (code === "ENOENT") return null;
+    if (code === "EISDIR") throw new StyleError(`${yamlPath} is a directory, not a file`, e);
     throw e;
   }
   let raw: unknown;

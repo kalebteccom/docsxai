@@ -78,16 +78,21 @@ export async function resolveWorkspacePathReal(
 const errorCode = (e: unknown): string | undefined => (e as NodeJS.ErrnoException).code;
 
 /**
- * Whether `abs` is a symlink whose target cannot be resolved, for one that leads into a directory
- * the user may not search. It cannot be shown to stay inside the workspace, so it counts as outside.
+ * Whether `abs`, or a directory on the way to it from the workspace, is a symlink whose target
+ * cannot be resolved, for one that leads into a directory the user may not search. It cannot be
+ * shown to stay inside the workspace, so it counts as outside.
  */
-async function isUnresolvableLink(abs: string): Promise<boolean> {
-  const stat = await fs.lstat(abs).catch(() => null);
-  if (!stat?.isSymbolicLink()) return false;
-  return fs.realpath(abs).then(
-    () => false,
-    () => true,
-  );
+async function hasUnresolvableLink(workspaceDir: string, abs: string): Promise<boolean> {
+  let at = path.resolve(workspaceDir);
+  for (const part of path.relative(at, abs).split(path.sep)) {
+    at = path.join(at, part);
+    const stat = await fs.lstat(at).catch(() => null);
+    if (!stat) return false;
+    if (!stat.isSymbolicLink()) continue;
+    const real = await fs.realpath(at).catch(() => null);
+    if (real === null) return true;
+  }
+  return false;
 }
 
 /**
@@ -111,7 +116,7 @@ export async function readFileInside(
     return await fs.readFile(abs);
   } catch (e) {
     if (errorCode(e) === "ENOENT" || errorCode(e) === "ENOTDIR") return null;
-    if (await isUnresolvableLink(abs)) return null;
+    if (await hasUnresolvableLink(workspaceDir, abs)) return null;
     // Node's message for a directory names no path.
     if (errorCode(e) === "EISDIR") {
       throw new Error(`${abs} is a directory, not a file`, { cause: e });
@@ -133,7 +138,8 @@ export async function listDirInside(
     return await fs.readdir(abs, { withFileTypes: true });
   } catch (e) {
     if (e instanceof WorkspacePathEscapeError || errorCode(e) === "ENOENT") return [];
-    if (await isUnresolvableLink(resolveWorkspacePath(workspaceDir, ...segments))) return [];
+    const abs = resolveWorkspacePath(workspaceDir, ...segments);
+    if (await hasUnresolvableLink(workspaceDir, abs)) return [];
     throw e;
   }
 }
@@ -152,7 +158,8 @@ export async function listFlowNamesInside(workspaceDir: string): Promise<string[
         throw err;
       },
     );
-    if (abs !== null) names.push(name.slice(0, -".flow.yaml".length));
+    if (abs === null || (await hasUnresolvableLink(workspaceDir, abs))) continue;
+    names.push(name.slice(0, -".flow.yaml".length));
   }
   return names.sort();
 }

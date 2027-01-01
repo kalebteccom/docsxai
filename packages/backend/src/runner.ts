@@ -71,10 +71,10 @@ export function resolveEngineBin(env: NodeJS.ProcessEnv = process.env): string {
   return ENGINE_BIN_NAME;
 }
 
-/** The server's own record of a strategy that threw: run history holds the message without paths. */
-function logStrategyFailure(job: WebhookJob, e: unknown): void {
+/** The server's own record of a failed strategy: run history holds the text without paths. */
+function logStrategyFailure(job: WebhookJob, detail: string, e?: unknown): void {
   const cause = e instanceof Error && e.cause instanceof Error ? `: ${e.cause.message}` : "";
-  const text = JSON.stringify(`${(e as Error).message}${cause}`);
+  const text = JSON.stringify(`${detail}${cause}`);
   process.stderr.write(
     `docsxai-backend: webhook strategy failed (${job.event} ${job.delivery_id}): ${text}\n`,
   );
@@ -202,7 +202,8 @@ export class SpawnRunner {
       };
     }
 
-    let strategyResult: StrategyResult | undefined;
+    let strategyResult: StrategyResult;
+    let thrown: unknown;
     try {
       const exec = this.opts.strategy ?? runStrategy;
       strategyResult = await exec(job, outcome, {
@@ -213,13 +214,14 @@ export class SpawnRunner {
         ...this.opts.strategyDeps,
       });
     } catch (e) {
-      logStrategyFailure(job, e);
+      thrown = e;
       strategyResult = {
         strategy: job.config.strategy,
         ok: false,
         detail: `strategy failed: ${(e as Error).message}`,
       };
     }
+    if (!strategyResult.ok) logStrategyFailure(job, strategyResult.detail, thrown);
     strategyResult = { ...strategyResult, detail: hidePaths(strategyResult.detail) };
 
     try {

@@ -126,6 +126,7 @@ describe("the commands", () => {
     ["export adf", ["export", "adf"], ["flows", "g.flow.yaml"], []],
     ["export playwright", ["export", "playwright"], ["flows", "g.flow.yaml"], []],
     ["style --check", ["style"], ["docs", "f", "t.md"], ["--check"]],
+    ["style", ["style"], ["docs", "style.yaml"], []],
   ])("%s names a directory where a file belongs", async (_label, command, segments, flags) => {
     const target = path.join(ws, ...segments);
     await fs.mkdir(target);
@@ -152,6 +153,7 @@ describe("the commands", () => {
     await fs.symlink(path.join(closed, "g.flow.yaml"), path.join(ws, "flows", "g.flow.yaml"));
     await withMode(closed, async () => {
       expect(Object.keys((await readDocPack(ws)).flows?.files ?? {})).toEqual(["f.flow.yaml"]);
+      expect(await main(["export", "playwright", ws])).toBe(0);
     });
   });
 

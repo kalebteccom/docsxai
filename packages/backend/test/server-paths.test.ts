@@ -28,6 +28,8 @@ describe("serverPathHider", () => {
     ],
     ["open '/srv/my plugins/a.json'", "open '[path]'"],
     ["at file:///srv/a.mjs:3", "at [path]"],
+    ["spawn //opt/acme/v EACCES", "spawn [path] EACCES"],
+    ["open /srv/a,b/c.json", "open [path]"],
     ["open C:\\Users\\acme\\a.json", "open [path]"],
   ])("hides %j", (text, hidden) => {
     expect(hide(text)).toBe(hidden);
@@ -36,6 +38,8 @@ describe("serverPathHider", () => {
   it.each([
     "published to confluence:https://acme.atlassian.net/wiki space 42: 1 created",
     "GET https://example.com:8443/a/b failed: 404",
+    "confluence: POST /wiki/api/v2/pages failed: 403",
+    "see https://example.com/g/-/tree/main",
     "documented 3 flows in docs/f, 0 drifted",
     "sharepoint:https://graph.microsoft.com/v1.0/drives/d/Docs/site",
   ])("leaves %j alone", (text) => {
