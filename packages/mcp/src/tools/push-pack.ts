@@ -64,8 +64,8 @@ export const pushPackTool = defineTool({
 
     try {
       const client = await createBackendClient({ baseUrl: wsCfg.backend_url, workspaceDir: ws });
-      // Read and validate the pack first so a corrupt or unreadable pack never leaks a backend
-      // workspace, project, permanent binding, or unfinalized empty revision.
+      // Read the pack before the first write to the backend, so a pack that fails to load leaves no
+      // workspace, project or empty revision behind.
       let payloads: DocPackPayloads;
       try {
         payloads = await readDocPack(ws);

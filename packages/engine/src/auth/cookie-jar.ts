@@ -4,6 +4,7 @@
 // redirect chain themselves (fetch's `redirect: "follow"` drops them). The jar parses the
 // attributes Playwright's `storageState` needs and replays matching cookies on each hop.
 
+import { redactUrl } from "../cli-messages.js";
 import { AuthStrategyConfigError, type StorageState, type StorageStateCookie } from "./types.js";
 
 function isLoopback(hostname: string): boolean {
@@ -231,13 +232,13 @@ export async function fetchCollectingCookies(
     await response.body?.cancel();
     if (hops >= maxRedirects) {
       throw new AuthStrategyConfigError(
-        `redirect chain from ${new URL(url).href} exceeded ${maxRedirects} hops (stuck at ${current.href})`,
+        `redirect chain from ${redactUrl(new URL(url).href)} exceeded ${maxRedirects} hops (stuck at ${redactUrl(current.href)})`,
       );
     }
     const next = new URL(location, current);
     if (next.protocol !== "http:" && next.protocol !== "https:") {
       throw new AuthStrategyConfigError(
-        `redirect from ${current.href} used disallowed scheme ${next.protocol}`,
+        `redirect from ${redactUrl(current.href)} used disallowed scheme ${next.protocol}`,
       );
     }
     const crossOrigin = next.origin !== current.origin;

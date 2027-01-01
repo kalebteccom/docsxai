@@ -11,6 +11,8 @@ import { type AdfDoc } from "@docsxai/engine";
 
 /** Longest an API call (request and response body) may take, in ms. */
 export const DEFAULT_TIMEOUT_MS = 30_000;
+/** Longest an attachment upload may take, in ms. */
+export const UPLOAD_TIMEOUT_MS = 120_000;
 /** Largest JSON response body read, in bytes. */
 export const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
 /** Largest error response body read before masking and truncation, in bytes. */
@@ -29,6 +31,8 @@ export interface ConfluenceUrlOptions {
 export interface ConfluenceClientOptions {
   /** Timeout of an API call, in ms. Default {@link DEFAULT_TIMEOUT_MS}. */
   timeoutMs?: number;
+  /** Timeout of an attachment upload, in ms. Default {@link UPLOAD_TIMEOUT_MS}. */
+  uploadTimeoutMs?: number;
 }
 
 /** True when `raw` carries a query or fragment, including an empty one that `URL` drops. */
@@ -158,6 +162,7 @@ export class ConfluenceClient {
   private readonly baseUrl: string;
   private readonly authHeader: string;
   private readonly timeoutMs: number;
+  private readonly uploadTimeoutMs: number;
   constructor(
     baseUrl: string,
     email: string,
@@ -169,6 +174,7 @@ export class ConfluenceClient {
     this.baseUrl = assertConfluenceBaseUrl(baseUrl, options);
     this.authHeader = `Basic ${Buffer.from(`${email}:${token}`).toString("base64")}`;
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    this.uploadTimeoutMs = options.uploadTimeoutMs ?? UPLOAD_TIMEOUT_MS;
   }
 
   private resolveNextPath(next: string): string {
@@ -204,16 +210,15 @@ export class ConfluenceClient {
     apiPath: string,
     body?: string | FormData,
     contentType?: string,
-    signal?: AbortSignal,
+    timeoutMs = this.timeoutMs,
   ): Promise<T> {
     const url = `${this.baseUrl}${apiPath}`;
-    const timeoutSignal = AbortSignal.timeout(this.timeoutMs);
     let res: Response;
     try {
       res = await fetch(url, {
         method,
         redirect: "error",
-        signal: signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal,
+        signal: AbortSignal.timeout(timeoutMs),
         headers: {
           authorization: this.authHeader,
           accept: "application/json",
@@ -386,6 +391,8 @@ export class ConfluenceClient {
       "POST",
       opts.existingId ? `${base}/${encodeURIComponent(opts.existingId)}/data` : base,
       form,
+      undefined,
+      this.uploadTimeoutMs,
     );
     const att = "results" in res ? res.results[0] : res;
     if (!att) {
