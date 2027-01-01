@@ -15,6 +15,7 @@ import { RENDER_OUT_DIR, engineRenderArgv } from "./engine-argv.js";
 import {
   pluginConfigProblem,
   pluginDirs,
+  PublisherLoadError,
   publisherSecretsEnv,
   registerModulePath,
 } from "./publisher-policy.js";
@@ -325,35 +326,62 @@ interface PublisherPluginLike {
   }>;
 }
 
+type Publishers = Map<string, PublisherPluginLike>;
+type RegisterFn = (api: {
+  registerPublisher(name: string, impl: PublisherPluginLike): void;
+}) => unknown;
+
+/** Load the plugin in `dir`, number `position` in the operator's list, into `publishers`. */
+async function loadPublisherDir(
+  dir: string,
+  position: number,
+  publishers: Publishers,
+): Promise<void> {
+  const refuse = (reason: string, cause?: unknown): never => {
+    throw new PublisherLoadError(position, reason, cause);
+  };
+  if (!path.isAbsolute(dir)) return refuse("is not an absolute path");
+  let pkg: { docsxai?: { namespace?: string; register?: string } } | null;
+  try {
+    pkg = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8")) as typeof pkg;
+  } catch (e) {
+    return refuse("has no readable package.json", e);
+  }
+  const ns = pkg?.docsxai?.namespace;
+  const register = pkg?.docsxai?.register;
+  if (!ns || !register) return refuse("has no docsxai { namespace, register } in package.json");
+  let entry: string | undefined;
+  try {
+    entry = registerModulePath(dir, register);
+  } catch (e) {
+    return refuse("names a register module that is missing", e);
+  }
+  if (!entry) return refuse("names a register module outside the plugin directory");
+  let mod: { register?: unknown; default?: unknown };
+  try {
+    mod = (await import(pathToFileURL(entry).href)) as typeof mod;
+  } catch (e) {
+    return refuse("has a register module that does not load", e);
+  }
+  const fn = mod.register ?? mod.default;
+  if (typeof fn !== "function") return refuse("has a register module without a register function");
+  try {
+    await (fn as RegisterFn)({
+      registerPublisher: (bare, impl) => publishers.set(`${ns}:${bare}`, impl),
+    });
+  } catch (e) {
+    return refuse("has a register function that failed", e);
+  }
+}
+
 /**
  * Load publisher plugins the way the engine does (package.json `docsxai` manifest naming a
  * register(api) module; registered names auto-prefixed `<ns>:<name>`) from the operator's
  * `DOCSX_BACKEND_PLUGIN_DIRS`. Nothing from the webhook config or the workspace picks a dir.
  */
-async function loadPublishers(env: NodeJS.ProcessEnv): Promise<Map<string, PublisherPluginLike>> {
-  const publishers = new Map<string, PublisherPluginLike>();
-  for (const dir of pluginDirs(env)) {
-    const manifestPath = path.join(dir, "package.json");
-    const pkg = JSON.parse(fs.readFileSync(manifestPath, "utf8")) as {
-      docsxai?: { namespace?: string; register?: string };
-    };
-    const ns = pkg.docsxai?.namespace;
-    const register = pkg.docsxai?.register;
-    if (!ns || !register) throw new Error(`${manifestPath}: no docsxai { namespace, register }`);
-    const mod = (await import(pathToFileURL(registerModulePath(dir, register)).href)) as {
-      register?: unknown;
-      default?: unknown;
-    };
-    const fn = mod.register ?? mod.default;
-    if (typeof fn !== "function") {
-      throw new Error(`${register} must export a register(api) function`);
-    }
-    await (
-      fn as (api: { registerPublisher(name: string, impl: PublisherPluginLike): void }) => unknown
-    )({
-      registerPublisher: (bare, impl) => publishers.set(`${ns}:${bare}`, impl),
-    });
-  }
+async function loadPublishers(env: NodeJS.ProcessEnv): Promise<Publishers> {
+  const publishers: Publishers = new Map();
+  for (const [i, dir] of pluginDirs(env).entries()) await loadPublisherDir(dir, i + 1, publishers);
   return publishers;
 }
 

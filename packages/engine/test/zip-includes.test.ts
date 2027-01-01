@@ -49,6 +49,43 @@ describe("zip includes", () => {
     expect(await archiveText(out)).not.toContain("TOP-SECRET");
   });
 
+  it("stops with an error when directories that link to each other multiply", async () => {
+    const names = Array.from({ length: 9 }, (_, i) => `d${i}`);
+    for (const name of names)
+      await fs.mkdir(path.join(workspace, "docs", name), { recursive: true });
+    for (const from of names) {
+      for (const to of names.filter((n) => n !== from)) {
+        await fs.symlink(
+          path.join(workspace, "docs", to),
+          path.join(workspace, "docs", from, to),
+          "dir",
+        );
+      }
+    }
+    const out = path.join(tmp, "out.zip");
+    await expect(zipDocPack({ workspace, output: out, maxLinkedEntries: 200 })).rejects.toThrow(
+      /directory links/,
+    );
+    await expect(fs.access(out)).rejects.toThrow();
+  });
+
+  it("still archives two directories that link to each other", async () => {
+    for (const name of ["a", "b"]) {
+      await fs.mkdir(path.join(workspace, "docs", name), { recursive: true });
+      await fs.writeFile(path.join(workspace, "docs", name, "s.md"), name, "utf8");
+    }
+    await fs.symlink(path.join(workspace, "docs", "b"), path.join(workspace, "docs", "a", "b"));
+    await fs.symlink(path.join(workspace, "docs", "a"), path.join(workspace, "docs", "b", "a"));
+    const r = await zipDocPack({ workspace, output: path.join(tmp, "out.zip") });
+    expect(r.entries).toEqual([
+      "docs/a/b/s.md",
+      "docs/a/s.md",
+      "docs/b/a/s.md",
+      "docs/b/s.md",
+      "flows/f.flow.yaml",
+    ]);
+  });
+
   it("creates no output directory when there is nothing to zip", async () => {
     await fs.rm(path.join(workspace, "flows"), { recursive: true });
     const out = path.join(tmp, "new-dir", "out.zip");

@@ -283,6 +283,28 @@ describe("push_pack / pull_pack", () => {
     expect(String((r as { hint?: string }).hint)).toContain("backend_url");
   });
 
+  it("push_pack names a pack file it cannot read and calls no backend", async () => {
+    const dir = path.join(tmp, "unreadable-ws");
+    const { initWorkspace } = await import("@docsxai/engine");
+    await initWorkspace({ dir, auth: "none" });
+    const cfgPath = path.join(dir, ".docsxai.json");
+    const cfg = JSON.parse(await fs.readFile(cfgPath, "utf8")) as object;
+    // Nothing listens on port 1: a call to the backend would change the error.
+    await fs.writeFile(cfgPath, JSON.stringify({ ...cfg, backend_url: "http://127.0.0.1:1" }));
+    await fs.mkdir(path.join(dir, "flows", "broken.flow.yaml"));
+    const saved = process.env.DOCSX_TOKEN;
+    process.env.DOCSX_TOKEN = "unit-token";
+    try {
+      const r = await run("push_pack", { workspace: dir });
+      expect(r.ok).toBe(false);
+      expect(String((r as { error?: string }).error)).toContain("broken.flow.yaml is a directory");
+      expect(String((r as { hint?: string }).hint)).toContain("push_pack");
+    } finally {
+      if (saved === undefined) delete process.env.DOCSX_TOKEN;
+      else process.env.DOCSX_TOKEN = saved;
+    }
+  });
+
   it("push_pack rejects an invalid kind", () => {
     expect(schema("push_pack").safeParse({ kind: "deploy" }).success).toBe(false);
     expect(schema("push_pack").safeParse({ kind: "run" }).success).toBe(true);
@@ -319,6 +341,76 @@ describe("get_run_artifacts", () => {
     const r = await run("get_run_artifacts", { workspace: ws, flow: "ghost" });
     expect(r.ok).toBe(true);
     expect((r as { flows: unknown[] }).flows).toEqual([]);
+  });
+});
+
+describe("output of a flow with a matrix", () => {
+  const ANNOTATIONS = {
+    schema: "docsxai/annotations@1",
+    flow: "themed",
+    annotations: [],
+  };
+  let variantWs: string;
+  beforeAll(async () => {
+    variantWs = path.join(tmp, "variant-ws");
+    const { initWorkspace } = await import("@docsxai/engine");
+    await initWorkspace({ dir: variantWs, auth: "none" });
+    for (const variant of ["light", "dark"]) {
+      const dir = path.join(variantWs, "docs", "themed", variant);
+      await fs.mkdir(path.join(dir, "screenshots"), { recursive: true });
+      await fs.writeFile(path.join(dir, "annotations.json"), JSON.stringify(ANNOTATIONS));
+      await fs.writeFile(path.join(dir, "screenshots", "open.png"), "PNG");
+    }
+    await fs.mkdir(path.join(variantWs, "docs", "themed", "es", "halts"), { recursive: true });
+    await fs.writeFile(path.join(variantWs, "docs", "themed", "es", "halts", "open.png"), "PNG");
+  });
+
+  it("get_run_artifacts lists each variant, a halted one included", async () => {
+    const r = await run("get_run_artifacts", { workspace: variantWs });
+    const { flows } = r as unknown as {
+      flows: Array<{
+        flow: string;
+        variants: Array<{
+          variant: string;
+          annotations?: string;
+          screenshots: string[];
+          halts: string[];
+        }>;
+      }>;
+    };
+    expect(flows.map((f) => f.flow)).toEqual(["themed"]);
+    const [dark, es, light] = flows[0]!.variants;
+    const at = (...rest: string[]) => path.join(variantWs, "docs", "themed", ...rest);
+    expect(dark).toMatchObject({
+      variant: "dark",
+      annotations: at("dark", "annotations.json"),
+      screenshots: [at("dark", "screenshots", "open.png")],
+    });
+    expect(es).toMatchObject({ variant: "es", halts: [at("es", "halts", "open.png")] });
+    expect(es).not.toHaveProperty("annotations");
+    expect(light?.variant).toBe("light");
+  });
+
+  it("get_annotations reads one variant, and lists the variants when none is given", async () => {
+    const r = await run("get_annotations", {
+      workspace: variantWs,
+      flow: "themed",
+      variant: "dark",
+    });
+    expect(r).toMatchObject({ ok: true, flow: "themed", variant: "dark" });
+    const without = await run("get_annotations", { workspace: variantWs, flow: "themed" });
+    expect(without.ok).toBe(false);
+    expect(String((without as { hint?: string }).hint)).toContain("dark, es, light");
+  });
+
+  it("get_annotations refuses a variant outside the workspace", async () => {
+    const r = await run("get_annotations", {
+      workspace: variantWs,
+      flow: "themed",
+      variant: "../../../outside",
+    });
+    expect(r.ok).toBe(false);
+    expect(String((r as { error?: string }).error)).toContain("escapes the workspace root");
   });
 });
 

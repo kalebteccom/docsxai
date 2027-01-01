@@ -95,7 +95,8 @@ the tool list. Arguments are camelCase and follow the CLI: `flow` is `--flow`,
 The tools do not expand a flow's [`matrix`](/reference/flow-file/#matrix):
 `run_flows` reports a flow that has one as failed, and `diagnose_halt` has no
 `variant` argument. Use `docsxai run` and `docsxai diagnose --variant <id>` for those
-flows.
+flows. `get_run_artifacts` lists their output per variant under `variants`, and
+`get_annotations` takes a `variant` id.
 
 ## Worked examples
 

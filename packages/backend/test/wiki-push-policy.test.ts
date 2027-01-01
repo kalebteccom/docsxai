@@ -47,6 +47,13 @@ function job(pluginConfig: Record<string, unknown> = {}): WebhookJob {
   };
 }
 
+const manifest = (dir: string, text: string) =>
+  fs.writeFileSync(path.join(dir, "package.json"), text);
+function register(dir: string, file: string, source?: string): void {
+  manifest(dir, JSON.stringify({ docsxai: { namespace: "test", register: file } }));
+  if (source !== undefined) fs.writeFileSync(path.join(dir, file), source);
+}
+
 let workspaceDir = "";
 let scratch = "";
 let run: StrategyRunInfo;
@@ -107,6 +114,39 @@ describe("wiki-push publisher directories", () => {
     );
     const env = { DOCSX_BACKEND_PLUGIN_DIRS: dir };
     await expect(runStrategy(job(), run, { env })).rejects.toThrow(/outside/);
+  });
+
+  it.each<[string, (dir: string) => void]>([
+    ["is missing", (dir) => fs.rmSync(dir, { recursive: true })],
+    ["has a package.json that is not JSON", (dir) => manifest(dir, "{ nope")],
+    ["has a package.json that is null", (dir) => manifest(dir, "null")],
+    ["has no docsxai manifest", (dir) => manifest(dir, "{}")],
+    ["names a register module that is missing", (dir) => register(dir, "gone.mjs")],
+    ["names a register module outside it", (dir) => register(dir, "../outside.mjs")],
+    ["has a module that does not parse", (dir) => register(dir, "bad.mjs", "export {")],
+    ["has a module without register", (dir) => register(dir, "none.mjs", "export const a = 1;")],
+    [
+      "has a register that throws",
+      (dir) =>
+        register(
+          dir,
+          "throws.mjs",
+          "export function register() { throw new Error(import.meta.url); }",
+        ),
+    ],
+  ])("names the position and no path when a directory %s", async (_label, setUp) => {
+    const dir = path.join(scratch, "plugin");
+    fs.mkdirSync(dir);
+    fs.writeFileSync(path.join(scratch, "outside.mjs"), "export function register() {}\n");
+    setUp(dir);
+    const env = { DOCSX_BACKEND_PLUGIN_DIRS: [RECORDER_PLUGIN_DIR, dir].join(path.delimiter) };
+    const message = await runStrategy(job(), run, { env }).then(
+      () => "",
+      (e: Error) => e.message,
+    );
+    expect(message).toMatch(/^publisher plugin directory 2 /);
+    expect(message).not.toContain(path.basename(scratch));
+    expect(message).not.toContain("DOCSX_");
   });
 });
 

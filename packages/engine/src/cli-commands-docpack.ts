@@ -169,7 +169,9 @@ export async function cmdZip(args: string[]): Promise<number> {
           ? `docsxai init ${shellQuote(projectDir)}  (or fix the path)`
           : /is a directory/.test(e.message)
             ? `docsxai zip ${shellQuote(projectDir)} --out ${shellQuote(path.join(output, `${path.basename(path.resolve(projectDir))}.zip`))}`
-            : undefined;
+            : /directory links/.test(e.message)
+              ? `remove links between directories under flows/ and docs/, then docsxai zip ${shellQuote(projectDir)}`
+              : undefined;
       process.stderr.write(`zip: ${next ? withNext(e.message, next) : e.message}\n`);
       return 1;
     }

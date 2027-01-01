@@ -35,6 +35,7 @@
     "get_annotations": {
       "fields": {
         "flow": "string[min:1]",
+        "variant?": "string[min:1]",
         "workspace?": "string[min:1]"
       },
       "strict": false

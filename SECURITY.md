@@ -114,9 +114,8 @@ Reports against the following are in scope:
   hosts for local tests), rejects URL userinfo, blocks redirects
   (`redirect: "error"`; SharePoint `GET` uses `manual` and validates the
   target), and masks API tokens in error and log output. Attachment and
-  projection reads resolve paths inside the workspace via
-  `resolveWorkspacePathReal` and open regular files only (`O_NOFOLLOW` /
-  `O_NONBLOCK`, rejecting symlinks and FIFOs, enforcing byte caps).
+  projection reads stay inside the workspace after symlinks are resolved, and
+  open regular files only, up to a byte limit.
 
 ## Cryptography posture
 

@@ -13,6 +13,7 @@ import type { Revision } from "./api.js";
 import { engineRunArgv } from "./engine-argv.js";
 import { denyPrivateAppUrl, isEnvFlagOff } from "./app-url.js";
 import { MaterializeError, materializeDocPack } from "./materialize.js";
+import { serverPathHider } from "./server-paths.js";
 import type { BackendStore } from "./store.js";
 import type { WebhookJob } from "./webhook.js";
 import {
@@ -68,6 +69,15 @@ export function resolveEngineBin(env: NodeJS.ProcessEnv = process.env): string {
     // not installed next to the backend, fall through to PATH
   }
   return ENGINE_BIN_NAME;
+}
+
+/** The server's own record of a failed strategy: run history holds the text without paths. */
+function logStrategyFailure(job: WebhookJob, detail: string, e?: unknown): void {
+  const cause = e instanceof Error && e.cause instanceof Error ? `: ${e.cause.message}` : "";
+  const text = JSON.stringify(`${detail}${cause}`);
+  process.stderr.write(
+    `docsxai-backend: webhook strategy failed (${job.event} ${job.delivery_id}): ${text}\n`,
+  );
 }
 
 /** Outcome of one engine invocation (before strategy routing). */
@@ -166,6 +176,7 @@ export class SpawnRunner {
       this.recordFailedRun(job, rev, `workspace could not be materialized: ${reason}`);
       throw e;
     }
+    const hidePaths = serverPathHider(workspaceDir);
     const started = Date.now();
     let outcome: RunOutcome;
     try {
@@ -173,7 +184,7 @@ export class SpawnRunner {
         env: webhookEngineEnv(env),
         cwd: workspaceDir,
       });
-      const lastLine = output.trim().split("\n").filter(Boolean).pop() ?? "";
+      const lastLine = hidePaths(output.trim().split("\n").filter(Boolean).pop() ?? "");
       outcome = {
         ok: code === 0,
         exit_code: code,
@@ -191,7 +202,8 @@ export class SpawnRunner {
       };
     }
 
-    let strategyResult: StrategyResult | undefined;
+    let strategyResult: StrategyResult;
+    let thrown: unknown;
     try {
       const exec = this.opts.strategy ?? runStrategy;
       strategyResult = await exec(job, outcome, {
@@ -202,12 +214,15 @@ export class SpawnRunner {
         ...this.opts.strategyDeps,
       });
     } catch (e) {
+      thrown = e;
       strategyResult = {
         strategy: job.config.strategy,
         ok: false,
         detail: `strategy failed: ${(e as Error).message}`,
       };
     }
+    if (!strategyResult.ok) logStrategyFailure(job, strategyResult.detail, thrown);
+    strategyResult = { ...strategyResult, detail: hidePaths(strategyResult.detail) };
 
     try {
       store.appendRun(job.workspace_id, job.project_id, {

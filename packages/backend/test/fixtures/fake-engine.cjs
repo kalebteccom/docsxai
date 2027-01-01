@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Fake `docsxai` engine bin for webhook tests. Supports the two subcommands the webhook
 // surface spawns (`run`, `render`); writes canned artifacts so tests can assert it really ran.
-// FAKE_ENGINE_EXIT forces a non-zero exit to exercise failure paths.
+// FAKE_ENGINE_EXIT forces a non-zero exit to exercise failure paths; with FAKE_ENGINE_NEXT the last
+// line then names the workspace, as the real engine's `next:` line does.
 "use strict";
 const fs = require("node:fs");
 const path = require("node:path");
@@ -16,6 +17,9 @@ if (!workspace || workspace.startsWith("--")) {
 
 if (process.env.FAKE_ENGINE_EXIT) {
   process.stdout.write(`fake engine forced exit ${process.env.FAKE_ENGINE_EXIT}` + "\n");
+  if (process.env.FAKE_ENGINE_NEXT) {
+    process.stdout.write(`  f: next: docsxai diagnose ${workspace} --flow f --step s` + "\n");
+  }
   process.exit(Number(process.env.FAKE_ENGINE_EXIT));
 }
 

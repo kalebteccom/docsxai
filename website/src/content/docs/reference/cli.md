@@ -839,7 +839,9 @@ deterministically - sorted entries, fixed mtime, fixed compression - so the
 same doc pack always produces a byte-identical archive. A symlink that points
 outside the workspace is left out, whether it is one of the fixed entries
 (`README.md`, `.docsxai.json`, `auth/strategy.yaml`, `docs/`) or sits below a
-directory. The archive is written atomically, and the output directory is created
+directory. A directory that links reach by several paths is archived under each, and
+`zip` stops with an error past 10,000 entries reached through directory links. The
+archive is written atomically, and the output directory is created
 only once there is something to write.
 
 ```text wrap preserveIndent=false hangingIndent=4
@@ -863,7 +865,8 @@ engine.
 A flow file, step markdown file or screenshot that is a symlink to a file outside
 the workspace is left out of `projection.json` and `attachments.json`, so a
 publisher never uploads it. A symlink to a file inside the workspace still works.
-`export playwright` skips them the same way.
+`export playwright` skips them the same way. A file that is there but cannot be read
+stops either export with its path.
 
 ```text wrap preserveIndent=false hangingIndent=4
 $ docsxai export adf ~/docsxai/my-app --mode page-tree
@@ -936,8 +939,8 @@ upload - a sealed, immutable snapshot. The backend URL printed in the summary ha
 query string or fragment.
 
 `push` reads the whole doc pack before it calls the backend. A pack it cannot read
-(an invalid `docs/style.json`, say) exits 1 naming the file, and nothing is created
-on the backend. A flow file, annotations file, screenshot, `style.yaml`, `style.json`
+(an invalid `docs/style.json`, or a screenshot you may not read) exits 1 naming the
+file, and nothing is created on the backend. A flow file, annotations file, screenshot, `style.yaml`, `style.json`
 or `locators.yaml` that is a symlink to a file outside the workspace is left out of
 the pack. The ids `push` records in `.docsxai.json` are written atomically.
 
