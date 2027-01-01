@@ -4,6 +4,24 @@ All notable changes to this project. Format loosely follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+### Changed
+
+- **Confluence `base_url` must be an Atlassian Cloud address (breaking).** `confluence:push` accepts `https` on a `*.atlassian.net` host, default port, with no credentials, query or fragment, and refuses any other value before the first request. A site published through a custom domain sets `base_url` to its `*.atlassian.net` address. Confluence Data Center is not supported. The publisher also times out stalled calls after 30 seconds, follows attachment lists past the first page and reads attachments from inside the workspace only.
+- **The GitHub Action checks its inputs.** An empty `workspace` or `version`, an absolute or `..` `baseline`, a `fail-on` other than `warn` or `fail`, or a value that starts with `-` fails the step with exit code 2. The pull request comment is skipped when there is no drift report.
+- **Viewer and emitted-site text.** The index page's shortcut list names flows (`Next flow`, `First flow`) and moving between flow cards is announced to screen readers. Messages about skipped steps and annotations say what to fix. English and Spanish both changed.
+
+### Fixed
+
+- **`zip` keeps a directory that is also reached through a link.** A directory inside the workspace is archived under every path that reaches it, and only a link back to a directory being walked is skipped. Links into `.auth/`, `halts/` and, without `--include-viewer`, `.viewer/` stay out of the archive.
+- **Viewer and emitted-site fixes.** A failed screenshot no longer leaves a focusable link behind, focus returns to the image after a successful retry, retry keeps a URL fragment, and a call-out hidden with Escape shows again on the next hover, also after the pointer leaves from its badge.
+- **`diff` reports a browser build change only when every compared flow names its build.** A pack where some flows lack one no longer gets the line.
+- **`plugins-lock.json` and `.docsxai.json` that exist but can't be read stop the command.** They used to count as absent. A plugin whose `register` file is outside its package is refused, and `constructor` and `prototype` are reserved plugin namespaces.
+- **MCP `push_pack` reads the whole pack before it creates a revision**, so an unreadable file leaves nothing behind on the backend. `pull_pack` lists artifact names it doesn't know under `skippedArtifacts`.
+
+### Security
+
+- **Hardening across the engine, backend, MCP server, publisher plugins and release scripts.** File reads and writes resolve links before the workspace check, session, token and backend data files are owner-only and replaced atomically, response sizes and redirects are bounded, and link targets and error text are checked before they are written or printed.
+
 ### Fixed
 
 - **Starlight 0.43 builds.** `site --build` finds `@astrojs/starlight` when its export map is ESM-only, as in 0.43. The pinned pair is now astro 7.4.13 and starlight 0.43.1.
