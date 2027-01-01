@@ -61,7 +61,8 @@ async function collectFiles(
   realWorkspace: string,
   relDir: string,
   includeViewer: boolean,
-  visitedRealDirs: Set<string>,
+  /** Real paths of the directories being walked, root first. A link back to one of them is a cycle. */
+  openRealDirs: ReadonlySet<string>,
   out: string[],
 ): Promise<void> {
   const entries = await fs.readdir(resolveWorkspacePath(workspace, relDir), {
@@ -88,9 +89,9 @@ async function collectFiles(
     const relReal = path.relative(realWorkspace, realTarget).split(path.sep).join("/");
     if (isExcluded(relReal, includeViewer)) continue;
     if (stat.isDirectory()) {
-      if (visitedRealDirs.has(realTarget)) continue;
-      visitedRealDirs.add(realTarget);
-      await collectFiles(workspace, realWorkspace, rel, includeViewer, visitedRealDirs, out);
+      if (openRealDirs.has(realTarget)) continue;
+      const open = new Set([...openRealDirs, realTarget]);
+      await collectFiles(workspace, realWorkspace, rel, includeViewer, open, out);
     } else if (stat.isFile()) {
       out.push(rel);
     }
@@ -112,7 +113,6 @@ export async function zipDocPack(opts: ZipOptions): Promise<ZipResult> {
   }
 
   const realWorkspace = await fs.realpath(workspace);
-  const visitedRealDirs = new Set<string>([realWorkspace]);
   const includesAll = includeViewer ? [...DEFAULT_INCLUDES, ".viewer/"] : DEFAULT_INCLUDES;
   const files: string[] = [];
   let anyIncludePresent = false;
@@ -136,11 +136,11 @@ export async function zipDocPack(opts: ZipOptions): Promise<ZipResult> {
     }
     const relReal = path.relative(realWorkspace, realTarget).split(path.sep).join("/");
     if (isExcluded(relReal, includeViewer)) continue;
-    if (stat.isDirectory() && visitedRealDirs.has(realTarget)) continue;
+    if (stat.isDirectory() && realTarget === realWorkspace) continue;
     anyIncludePresent = true;
     if (stat.isDirectory()) {
-      visitedRealDirs.add(realTarget);
-      await collectFiles(workspace, realWorkspace, rel, includeViewer, visitedRealDirs, files);
+      const open = new Set([realWorkspace, realTarget]);
+      await collectFiles(workspace, realWorkspace, rel, includeViewer, open, files);
     } else files.push(rel);
   }
   if (!anyIncludePresent) {

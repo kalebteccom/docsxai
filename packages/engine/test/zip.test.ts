@@ -170,6 +170,22 @@ describe("zipDocPack", () => {
     expect(entries.some((e) => e.includes("loop/"))).toBe(false);
   });
 
+  it("archives a directory under every in-workspace path that reaches it", async () => {
+    // The link sorts before its target, so the real path is walked second.
+    await fs.symlink(path.join(workspace, "docs", "f1"), path.join(workspace, "docs", "alias"));
+    await fs.symlink(path.join(workspace, "docs"), path.join(workspace, "flows", "pack"));
+    const out = path.join(outDir, "pack.zip");
+    const r = await zipDocPack({ workspace, output: out });
+    for (const dir of ["docs/f1", "docs/alias", "flows/pack/f1", "flows/pack/alias"]) {
+      expect(r.entries).toContain(`${dir}/annotations.json`);
+      expect(r.entries).toContain(`${dir}/screenshots/s.png`);
+      expect(r.entries).not.toContain(`${dir}/halts/s.png`);
+    }
+    const archive = await readArchive(out);
+    expect(strFromU8(archive["docs/f1/annotations.json"]!)).toBe(ANNOTATIONS_JSON);
+    expect(strFromU8(archive["docs/alias/annotations.json"]!)).toBe(ANNOTATIONS_JSON);
+  });
+
   it("is deterministic, two zips of the same tree are byte-identical, mtime pinned", async () => {
     const out1 = path.join(outDir, "a.zip");
     const out2 = path.join(outDir, "b.zip");
