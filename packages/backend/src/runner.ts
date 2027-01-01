@@ -13,6 +13,7 @@ import type { Revision } from "./api.js";
 import { engineRunArgv } from "./engine-argv.js";
 import { denyPrivateAppUrl, isEnvFlagOff } from "./app-url.js";
 import { MaterializeError, materializeDocPack } from "./materialize.js";
+import { serverPathHider } from "./server-paths.js";
 import type { BackendStore } from "./store.js";
 import type { WebhookJob } from "./webhook.js";
 import {
@@ -70,19 +71,13 @@ export function resolveEngineBin(env: NodeJS.ProcessEnv = process.env): string {
   return ENGINE_BIN_NAME;
 }
 
-/**
- * Replaces the temp workspace's path in a text. Run history and pull request comments are read by
- * people without access to the server, and the engine's last line can be a command naming the path.
- */
-function pathHider(workspaceDir: string): (text: string) => string {
-  const real = fs.realpathSync(workspaceDir);
-  return (text) => text.replaceAll(real, "[workspace]").replaceAll(workspaceDir, "[workspace]");
-}
-
-/** Why a strategy threw, for run history. A file system error names server paths. */
-function strategyFailure(e: unknown): string {
-  if (typeof (e as NodeJS.ErrnoException).path === "string") return "server file system error";
-  return (e as Error).message;
+/** The server's own record of a strategy that threw: run history holds the message without paths. */
+function logStrategyFailure(job: WebhookJob, e: unknown): void {
+  const cause = e instanceof Error && e.cause instanceof Error ? `: ${e.cause.message}` : "";
+  const text = JSON.stringify(`${(e as Error).message}${cause}`);
+  process.stderr.write(
+    `docsxai-backend: webhook strategy failed (${job.event} ${job.delivery_id}): ${text}\n`,
+  );
 }
 
 /** Outcome of one engine invocation (before strategy routing). */
@@ -181,7 +176,7 @@ export class SpawnRunner {
       this.recordFailedRun(job, rev, `workspace could not be materialized: ${reason}`);
       throw e;
     }
-    const hidePath = pathHider(workspaceDir);
+    const hidePaths = serverPathHider(workspaceDir);
     const started = Date.now();
     let outcome: RunOutcome;
     try {
@@ -189,7 +184,7 @@ export class SpawnRunner {
         env: webhookEngineEnv(env),
         cwd: workspaceDir,
       });
-      const lastLine = hidePath(output.trim().split("\n").filter(Boolean).pop() ?? "");
+      const lastLine = hidePaths(output.trim().split("\n").filter(Boolean).pop() ?? "");
       outcome = {
         ok: code === 0,
         exit_code: code,
@@ -218,13 +213,14 @@ export class SpawnRunner {
         ...this.opts.strategyDeps,
       });
     } catch (e) {
+      logStrategyFailure(job, e);
       strategyResult = {
         strategy: job.config.strategy,
         ok: false,
-        detail: `strategy failed: ${strategyFailure(e)}`,
+        detail: `strategy failed: ${(e as Error).message}`,
       };
     }
-    strategyResult = { ...strategyResult, detail: hidePath(strategyResult.detail) };
+    strategyResult = { ...strategyResult, detail: hidePaths(strategyResult.detail) };
 
     try {
       store.appendRun(job.workspace_id, job.project_id, {

@@ -189,8 +189,13 @@ describe("SpawnRunner", () => {
     }
   });
 
-  it("records a strategy's file system error without its path", async () => {
+  it("records a strategy's file system error without its path and logs it whole", async () => {
     const { store, ws, project, job } = seed();
+    let logged = "";
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation((chunk: unknown) => {
+      logged += String(chunk);
+      return true;
+    });
     const runner = new SpawnRunner({
       store,
       engineBin: FAKE_BIN,
@@ -199,10 +204,16 @@ describe("SpawnRunner", () => {
         return { strategy: "fake", ok: true, detail: "unreachable" };
       },
     });
-    await runner.executeRun(job);
+    try {
+      await runner.executeRun(job);
+    } finally {
+      stderr.mockRestore();
+    }
     const history = store.listRuns(ws.id, project.id)[0]!.summary;
-    expect(history).toContain("strategy failed: server file system error");
+    expect(history).toContain("strategy failed: ENOENT");
+    expect(history).toContain("'[path]'");
     expect(history).not.toContain("/srv");
+    expect(logged).toContain("/srv/docsxai-private/config.json");
   });
 
   it("runs against a pinned (non-head) revision id", async () => {

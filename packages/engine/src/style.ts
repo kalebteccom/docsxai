@@ -87,8 +87,9 @@ export async function loadStyle(workspace: string): Promise<StyleArtifact | null
   let text: string;
   try {
     text = await fs.readFile(yamlPath, "utf8");
-  } catch {
-    return null;
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw e;
   }
   let raw: unknown;
   try {

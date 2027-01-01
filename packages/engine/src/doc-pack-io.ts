@@ -63,9 +63,12 @@ async function readFlows(workspace: string): Promise<FlowsPayload | null> {
   return { schema: "docsxai/flows@1", files };
 }
 
+const FLOW_DIRS: ReadonlySet<string> = new Set(["screenshots", "halts"]);
+
 /**
  * Directories under `docs/` that can hold a flow's outputs, relative to it: `<flow>`, then each
  * `<flow>/<variant>` (a flow with a `matrix` writes there). A directory without outputs is harmless.
+ * `screenshots` and `halts` are never variant names.
  */
 async function outputDirs(workspace: string): Promise<string[]> {
   const dirs: string[] = [];
@@ -73,7 +76,7 @@ async function outputDirs(workspace: string): Promise<string[]> {
     if (!ent.isDirectory()) continue;
     dirs.push(ent.name);
     for (const sub of await listDirInside(workspace, "docs", ent.name))
-      if (sub.isDirectory()) dirs.push(`${ent.name}/${sub.name}`);
+      if (sub.isDirectory() && !FLOW_DIRS.has(sub.name)) dirs.push(`${ent.name}/${sub.name}`);
   }
   return dirs.sort();
 }

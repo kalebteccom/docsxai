@@ -57,7 +57,7 @@ export async function cmdStyle(args: string[]): Promise<number> {
       );
       return 1;
     }
-    throw e;
+    return styleFsFailure(e);
   }
   if (!style) {
     // Shouldn't happen after initStyleIfAbsent, but defensive.
@@ -77,7 +77,11 @@ export async function cmdStyle(args: string[]): Promise<number> {
     try {
       hits = await scanWorkspaceForJargon(projectDir, style);
     } catch (e) {
-      return styleFsFailure(e);
+      const next = `fix the file, then docsxai style ${shellQuote(projectDir)} --check`;
+      process.stderr.write(
+        `style: ${describeFsError(e) ?? withNext((e as Error).message, next)}\n`,
+      );
+      return 1;
     }
   }
 

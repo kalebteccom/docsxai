@@ -145,8 +145,11 @@ export async function zipDocPack(opts: ZipOptions): Promise<ZipResult> {
     let stat;
     try {
       stat = await fs.stat(lexical);
-    } catch {
-      continue; // skip absent
+    } catch (e) {
+      const { code } = e as NodeJS.ErrnoException;
+      if (code === "ENOENT" || code === "ENOTDIR") continue; // skip absent
+      if ((await fs.lstat(lexical)).isSymbolicLink()) continue; // a link that leads nowhere readable
+      throw e;
     }
     let realTarget: string;
     try {

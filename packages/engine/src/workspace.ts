@@ -78,6 +78,19 @@ export async function resolveWorkspacePathReal(
 const errorCode = (e: unknown): string | undefined => (e as NodeJS.ErrnoException).code;
 
 /**
+ * Whether `abs` is a symlink whose target cannot be resolved, for one that leads into a directory
+ * the user may not search. It cannot be shown to stay inside the workspace, so it counts as outside.
+ */
+async function isUnresolvableLink(abs: string): Promise<boolean> {
+  const stat = await fs.lstat(abs).catch(() => null);
+  if (!stat?.isSymbolicLink()) return false;
+  return fs.realpath(abs).then(
+    () => false,
+    () => true,
+  );
+}
+
+/**
  * The bytes of a workspace file, or `null` when it is missing or reaches outside the workspace
  * through a symlink. For reads whose content leaves the machine (a push, an export): a linked
  * file must not be read. A file that is there but cannot be read throws, so the caller does not
@@ -98,6 +111,7 @@ export async function readFileInside(
     return await fs.readFile(abs);
   } catch (e) {
     if (errorCode(e) === "ENOENT" || errorCode(e) === "ENOTDIR") return null;
+    if (await isUnresolvableLink(abs)) return null;
     // Node's message for a directory names no path.
     if (errorCode(e) === "EISDIR") {
       throw new Error(`${abs} is a directory, not a file`, { cause: e });
@@ -119,6 +133,7 @@ export async function listDirInside(
     return await fs.readdir(abs, { withFileTypes: true });
   } catch (e) {
     if (e instanceof WorkspacePathEscapeError || errorCode(e) === "ENOENT") return [];
+    if (await isUnresolvableLink(resolveWorkspacePath(workspaceDir, ...segments))) return [];
     throw e;
   }
 }

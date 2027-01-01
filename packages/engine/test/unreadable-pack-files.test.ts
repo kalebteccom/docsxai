@@ -122,6 +122,49 @@ describe("the commands", () => {
     expect(cfg).not.toHaveProperty("backend_workspace_id");
   });
 
+  it.each([
+    ["export adf", ["export", "adf"], ["flows", "g.flow.yaml"], []],
+    ["export playwright", ["export", "playwright"], ["flows", "g.flow.yaml"], []],
+    ["style --check", ["style"], ["docs", "f", "t.md"], ["--check"]],
+  ])("%s names a directory where a file belongs", async (_label, command, segments, flags) => {
+    const target = path.join(ws, ...segments);
+    await fs.mkdir(target);
+    expect(await main([...command, ws, ...flags])).toBe(1);
+    expect(err).toContain(`${target} is a directory, not a file`);
+    expect(err).toContain("next: ");
+    expect(err).not.toContain("unexpected error");
+  });
+
+  it.skipIf(modesIgnored)("push ignores halts/ it may not read", async () => {
+    const halts = path.join(ws, "docs", "f", "halts");
+    await fs.mkdir(halts);
+    await withMode(halts, async () => {
+      expect(Object.keys((await readDocPack(ws)).screenshots?.files ?? {})).toEqual([
+        "f/screenshots/s.png",
+      ]);
+    });
+  });
+
+  it.skipIf(modesIgnored)("leaves out a link into a directory it may not search", async () => {
+    const closed = path.join(tmp, "closed");
+    await fs.mkdir(closed);
+    await fs.writeFile(path.join(closed, "g.flow.yaml"), "name: g\n");
+    await fs.symlink(path.join(closed, "g.flow.yaml"), path.join(ws, "flows", "g.flow.yaml"));
+    await withMode(closed, async () => {
+      expect(Object.keys((await readDocPack(ws)).flows?.files ?? {})).toEqual(["f.flow.yaml"]);
+    });
+  });
+
+  it.skipIf(modesIgnored)("zip names a directory it may not search", async () => {
+    const auth = path.join(ws, "auth");
+    await fs.mkdir(auth);
+    await fs.writeFile(path.join(auth, "strategy.yaml"), "x\n");
+    await withMode(auth, async () => {
+      expect(await main(["zip", ws, "--out", path.join(tmp, "out.zip")])).toBe(1);
+    });
+    expect(err).toContain("EACCES");
+  });
+
   it.skipIf(modesIgnored).each([
     ["export", "adf"],
     ["export", "playwright"],

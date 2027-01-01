@@ -3,8 +3,10 @@
 
 import * as path from "node:path";
 import {
+  describeFsProblem,
   initStyleIfAbsent,
   loadStyle,
+  type JargonHit,
   scanWorkspaceForJargon,
   StyleError,
   writeStyle,
@@ -44,7 +46,14 @@ export const styleCheckTool = defineTool({
     }
     if (!style) return fail(`failed to initialise style.yaml in ${ws}`);
     const paths = await writeStyle(ws, style);
-    const jargonLeaks = check ? await scanWorkspaceForJargon(ws, style) : [];
+    let jargonLeaks: JargonHit[] = [];
+    try {
+      if (check) jargonLeaks = await scanWorkspaceForJargon(ws, style);
+    } catch (e) {
+      const problem = describeFsProblem(e);
+      if (problem) return fail(problem.reason, problem.next);
+      return fail((e as Error).message, "fix the unreadable write-up, then retry style_check");
+    }
     return ok({
       workspace: ws,
       created,

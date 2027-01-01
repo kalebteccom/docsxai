@@ -169,13 +169,14 @@ const VARIANT_OUTPUT = new Set(["annotations.json", "screenshots", "halts"]);
 
 /**
  * The variants a flow with a matrix has output for: the directories below `docs/<flow>/` that hold
- * what a run writes, sorted. Empty for a flow without a matrix.
+ * what a run writes, sorted. Empty for a flow without a matrix. A directory that cannot be listed is
+ * left out.
  */
 export async function listVariantDirs(workspace: string, flow: string): Promise<string[]> {
   const names: string[] = [];
-  for (const entry of await listDirInside(workspace, "docs", flow)) {
+  for (const entry of await listDirInside(workspace, "docs", flow).catch(() => [])) {
     if (!entry.isDirectory()) continue;
-    const files = await listDirInside(workspace, "docs", flow, entry.name);
+    const files = await listDirInside(workspace, "docs", flow, entry.name).catch(() => []);
     if (files.some((f) => VARIANT_OUTPUT.has(f.name))) names.push(entry.name);
   }
   return names.sort();
