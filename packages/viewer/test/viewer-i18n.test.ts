@@ -172,7 +172,9 @@ describe("English output", () => {
     expect(html).toContain(
       '<div class="shot-missing" role="status"><p>Missing screenshot: <code>screenshots/gone.png</code> was not found when this page was built.</p><p>Capture it again with <span class="sd-copyable"><code class="sd-id">docsxai run &lt;workspace&gt; --flow checkout --start-from gone</code> ',
     );
-    expect(html).toContain(", then run <code>docsxai render &lt;workspace&gt;</code>.</p></div>");
+    expect(html).toContain(
+      " and then run <code>docsxai render &lt;workspace&gt;</code>.</p></div>",
+    );
   });
 
   it("adds no width rule, since the base style already reserves the Retry width", () => {

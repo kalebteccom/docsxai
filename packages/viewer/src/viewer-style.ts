@@ -136,7 +136,7 @@ export const VIEWER_STYLE = `
   .flow-card:hover { border-color: var(--fg); }
   .flow-card:active { background: var(--surface); }
   .flow-card img { display: block; width: 100%; height: 130px; object-fit: cover; object-position: top left; background: var(--surface); border-bottom: 1px solid var(--border); }
-  .flow-card .thumb-missing { min-height: 130px; display: grid; place-items: center; color: var(--muted); font-size: .8rem; background: var(--surface); border-bottom: 1px solid var(--border); }
+  .flow-card .thumb-missing { box-sizing: border-box; min-height: 131px; display: grid; place-items: center; color: var(--muted); font-size: .8rem; background: var(--surface); border-bottom: 1px solid var(--border); }
   .flow-card-meta { padding: .6rem .75rem; } .flow-card-meta strong { display: block; } .flow-card-meta span { color: var(--muted); font-size: .8rem; font-variant-numeric: tabular-nums; }
   .skip-link { position: absolute; left: 1rem; top: -100px; display: inline-flex; align-items: center; min-height: 44px; box-sizing: border-box; padding: 0 .75rem; background: var(--bg); color: var(--fg); border: 1px solid var(--fg); border-radius: 6px; z-index: 10; }
   .skip-link:focus { top: 1rem; }

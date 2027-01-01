@@ -155,7 +155,9 @@ describe("English output", () => {
     );
     const shot = tree["src/components/AnnotatedShot.astro"]!;
     expect(shot).toContain("Missing screenshot for step <code>{alt}</code>: file not found");
-    expect(shot).toContain('<CopyId value={command} kind="command" />, then build the site again.');
+    expect(shot).toContain(
+      '<CopyId value={command} kind="command" /> and then build the site again.',
+    );
     expect(shot).toContain('Step id <CopyId value={alt} kind="step id" />');
     expect(shot).toContain('btn.textContent = "Retrying\\u2026";');
     expect(shot).toContain(

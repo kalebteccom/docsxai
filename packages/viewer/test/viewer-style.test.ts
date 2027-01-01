@@ -252,6 +252,14 @@ describe("no layout shift between states", () => {
     );
   });
 
+  it("keeps a failed index thumbnail as tall as the image it replaces", () => {
+    // 130 px image plus its 1 px border; the placeholder's padding must fit inside that box.
+    expect(rule(".flow-card img")).toMatch(/height: 130px;.*border-bottom: 1px/);
+    expect(rule(".flow-card .thumb-missing")).toContain(
+      "box-sizing: border-box; min-height: 131px;",
+    );
+  });
+
   it("gives Retry a fixed width, so its working label never resizes it", () => {
     expect(rule("button.shot-retry")).toMatch(/width: \d+ch;/);
   });

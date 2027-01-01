@@ -240,7 +240,7 @@ describe("empty, error and loading states", () => {
     const cmd = "docsxai run &lt;workspace&gt; --flow checkout --start-from open-sidebar";
     expect(html).toContain(`<code class="sd-id">${cmd}</code>`);
     expect(html).toContain(`data-copy="${cmd}" data-kind="command"`);
-    expect(html).toContain(", then run <code>docsxai render &lt;workspace&gt;</code>");
+    expect(html).toContain(" and then run <code>docsxai render &lt;workspace&gt;</code>");
     expect(stepHtml(step({ screenshot: null }), 1)).toContain("run &lt;workspace&gt; --start-from");
   });
 

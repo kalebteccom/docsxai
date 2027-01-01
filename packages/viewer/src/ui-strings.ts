@@ -201,7 +201,7 @@ const EN: UiStrings = {
     stillOne: " try. ",
     stillMany: " tries. ",
     missingWhy: "Missing screenshot: {file} was not found when this page was built.",
-    missingHow: "Capture it again with {command}, then run {render}.",
+    missingHow: "Capture it again with {command} and then run {render}.",
     unsafe:
       "Step name cannot be used as a file name (avoid /, backslash, .., :, or control chars); screenshot and write-up skipped. Rename it in the flow file, then run {run} and {render}.",
     thumbFailed: "Thumbnail failed to load. Open the flow to retry.",
@@ -230,7 +230,7 @@ const EN: UiStrings = {
     noFlows: "_(no flows yet: run `docsxai run`, then build the site again)_",
     flowsLabel: "Flows",
     missingWhy: "Missing screenshot for step {id}: file not found when this site was built.",
-    missingHow: "Capture it with {command}, then build the site again.",
+    missingHow: "Capture it with {command} and then build the site again.",
     errorMsg: "Could not load screenshot for step {id}. Check your connection, then press Retry.",
     stepId: "Step id {copy}",
     zoomOpen: "Enlarge screenshot of step {id}",
