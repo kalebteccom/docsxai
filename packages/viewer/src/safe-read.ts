@@ -96,8 +96,8 @@ export async function resolveContainedReal(root: string, target: string): Promis
 
 /**
  * Real path of a regular file contained under `root`, or `null` when it is not there (`ENOENT`,
- * or a parent that is a file). Refuses symlinks, non-regular files and paths whose real path
- * leaves `root` with {@link UnsafeFileError}.
+ * a parent that is a file, or a directory in its place). Refuses symlinks, devices, FIFOs and
+ * paths whose real path leaves `root` with {@link UnsafeFileError}.
  */
 export async function resolveContainedRegularFile(
   root: string,
@@ -106,6 +106,7 @@ export async function resolveContainedRegularFile(
   try {
     const first = await fs.lstat(target);
     if (first.isSymbolicLink()) throw new UnsafeFileError(target, "is a symlink");
+    if (first.isDirectory()) return null;
     if (!first.isFile()) throw new UnsafeFileError(target, "is not a regular file");
     return await resolveContainedReal(root, target);
   } catch (e) {

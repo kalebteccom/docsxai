@@ -19,6 +19,7 @@ import {
   MAX_PNG_BYTES,
   readContainedRegularFile,
   readContainedTextIfPresent,
+  resolveContainedRegularFile,
 } from "./safe-read.js";
 import { orderSteps } from "./step-order.js";
 import { viewerStamp } from "./viewer-version.js";
@@ -277,17 +278,11 @@ export async function buildViewer(opts: BuildViewerOptions): Promise<BuildViewer
         continue;
       }
       const shotRel = `screenshots/${id}.png`;
-      let shotBytes: Buffer | null = null;
-      try {
-        shotBytes = await readContainedRegularFile(
-          opts.docsDir,
-          path.join(flowSrc, shotRel),
-          MAX_PNG_BYTES,
-        );
-      } catch (e) {
-        const code = (e as NodeJS.ErrnoException).code;
-        if (code !== "ENOENT" && code !== "ENOTDIR") throw e;
-      }
+      const shotFile = path.join(flowSrc, shotRel);
+      const shotBytes =
+        (await resolveContainedRegularFile(opts.docsDir, shotFile)) === null
+          ? null
+          : await readContainedRegularFile(opts.docsDir, shotFile, MAX_PNG_BYTES);
       if (shotBytes !== null) {
         await fs.mkdir(path.join(opts.outDir, flow, "screenshots"), { recursive: true });
         await fs.writeFile(path.join(opts.outDir, flow, shotRel), shotBytes);

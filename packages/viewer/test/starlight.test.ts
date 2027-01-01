@@ -457,9 +457,13 @@ describe("emitStarlightSite, step prose and names stay inert", () => {
     const out = await outDir();
     await emitStarlightSite({ workspaceDir: ws, outDir: out });
     const mdx = await read(out, "src/content/docs/flows/tour.mdx");
-    expect(mdx).not.toMatch(/^\s*(import|export)\s/m);
-    expect(mdx).toContain('&#105;mport x from "evil"');
-    expect(mdx).toContain("&#101;xport const y = 1;");
+    // The page's own component imports sit above the first step heading; the prose follows it.
+    const heading = mdx.indexOf("## step-1");
+    expect(heading).toBeGreaterThan(-1);
+    const prose = mdx.slice(heading);
+    expect(prose).not.toMatch(/^\s*(import|export)\s/m);
+    expect(prose).toContain('&#105;mport x from "evil"');
+    expect(prose).toContain("&#101;xport const y = 1;");
   });
 
   it("passes a step id with a double quote as an expression, so it cannot add attributes", async () => {
