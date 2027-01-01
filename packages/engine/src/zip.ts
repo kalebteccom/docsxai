@@ -21,6 +21,8 @@ export interface ZipOptions {
   output: string;
   /** Include the rendered viewer (`.viewer/`) in the archive. Default false, viewers are derived from the doc pack and re-rendering is cheap. */
   includeViewer?: boolean;
+  /** Override of {@link MAX_LINKED_ENTRIES}, for tests. */
+  maxLinkedEntries?: number;
 }
 
 export interface ZipResult {
@@ -71,6 +73,7 @@ interface Walk {
   files: string[];
   /** Entries looked at below a linked directory so far. */
   linkedEntries: number;
+  maxLinkedEntries: number;
 }
 
 async function collectFiles(
@@ -87,9 +90,9 @@ async function collectFiles(
   });
   entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   for (const entry of entries) {
-    if (viaLink && ++walk.linkedEntries > MAX_LINKED_ENTRIES) {
+    if (viaLink && ++walk.linkedEntries > walk.maxLinkedEntries) {
       throw new ZipError(
-        `more than ${MAX_LINKED_ENTRIES} entries are reached through directory links in ${workspace}`,
+        `more than ${walk.maxLinkedEntries} entries are reached through directory links in ${workspace}`,
       );
     }
     const rel = relDir ? `${relDir}/${entry.name}` : entry.name;
@@ -136,7 +139,14 @@ export async function zipDocPack(opts: ZipOptions): Promise<ZipResult> {
 
   const realWorkspace = await fs.realpath(workspace);
   const includesAll = includeViewer ? [...DEFAULT_INCLUDES, ".viewer/"] : DEFAULT_INCLUDES;
-  const walk: Walk = { workspace, realWorkspace, includeViewer, files: [], linkedEntries: 0 };
+  const walk: Walk = {
+    workspace,
+    realWorkspace,
+    includeViewer,
+    files: [],
+    linkedEntries: 0,
+    maxLinkedEntries: opts.maxLinkedEntries ?? MAX_LINKED_ENTRIES,
+  };
   const { files } = walk;
   let anyIncludePresent = false;
   for (const inc of includesAll) {

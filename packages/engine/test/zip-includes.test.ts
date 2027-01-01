@@ -63,7 +63,9 @@ describe("zip includes", () => {
       }
     }
     const out = path.join(tmp, "out.zip");
-    await expect(zipDocPack({ workspace, output: out })).rejects.toThrow(/directory links/);
+    await expect(zipDocPack({ workspace, output: out, maxLinkedEntries: 200 })).rejects.toThrow(
+      /directory links/,
+    );
     await expect(fs.access(out)).rejects.toThrow();
   });
 
