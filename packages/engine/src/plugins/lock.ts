@@ -8,6 +8,7 @@
 import { createHash } from "node:crypto";
 import { promises as fs } from "node:fs";
 import { z } from "zod";
+import { writeFileAtomic } from "../atomic-write.js";
 import { resolveWorkspacePath, WORKSPACE_CONFIG_FILE } from "../workspace.js";
 
 export const PLUGINS_LOCK_FILE = "plugins-lock.json";
@@ -59,8 +60,11 @@ export async function readPluginsLock(workspaceDir: string): Promise<PluginsLock
   let text: string;
   try {
     text = await fs.readFile(p, "utf8");
-  } catch {
-    return null;
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw new PluginsLockError(
+      `failed to read ${p}: ${(e as NodeJS.ErrnoException).code ?? (e as Error).message}`,
+    );
   }
   let raw: unknown;
   try {
@@ -91,7 +95,7 @@ export async function writePluginsLock(
       Object.entries(lock.plugins).sort(([a], [b]) => a.localeCompare(b)),
     ),
   };
-  await fs.writeFile(p, JSON.stringify(ordered, null, 2) + "\n", "utf8");
+  await writeFileAtomic(p, JSON.stringify(ordered, null, 2) + "\n", "utf8");
   return p;
 }
 
@@ -104,7 +108,7 @@ export function verifyLock(
   namespace: string,
   registerBytes: Uint8Array | null,
 ): string | null {
-  const entry = lock.plugins[namespace];
+  const entry = Object.hasOwn(lock.plugins, namespace) ? lock.plugins[namespace] : undefined;
   if (!entry) {
     return `plugin "${namespace}" is not in ${PLUGINS_LOCK_FILE}: run \`docsxai plugins sync\``;
   }
@@ -160,8 +164,11 @@ export async function readWorkspacePluginsConfig(
   let text: string;
   try {
     text = await fs.readFile(p, "utf8");
-  } catch {
-    return { sources: [], capabilities: [] };
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return { sources: [], capabilities: [] };
+    throw new PluginsConfigError(
+      `failed to read ${p}: ${(e as NodeJS.ErrnoException).code ?? (e as Error).message}`,
+    );
   }
   let raw: unknown;
   try {

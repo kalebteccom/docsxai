@@ -4,12 +4,23 @@ import {
   createBackendClient,
   fetchScreenshotBlobs,
   loadWorkspaceConfig,
+  UnsafePackNameError,
   writeDocPack,
   type DocPackPayloads,
+  type RevisionArtifact,
 } from "@docsxai/engine";
 import { z } from "zod";
 import { backendFailure } from "../backend-failure.js";
 import { defineTool, fail, ok, requireWorkspace, WORKSPACE_ARG } from "../shared.js";
+
+/** The artifact slots a revision holds; any other name in a revision is not requested. */
+const KNOWN_ARTIFACTS: readonly RevisionArtifact[] = [
+  "flows",
+  "annotations",
+  "screenshots",
+  "style",
+  "locators",
+];
 
 export const pullPackTool = defineTool({
   name: "pull_pack",
@@ -47,7 +58,12 @@ export const pullPackTool = defineTool({
         args.rev ?? "head",
       );
       const payloads: Partial<DocPackPayloads> = {};
+      const skippedArtifacts: string[] = [];
       for (const artifact of rev.artifacts) {
+        if (!KNOWN_ARTIFACTS.includes(artifact)) {
+          skippedArtifacts.push(String(artifact));
+          continue;
+        }
         (payloads as Record<string, unknown>)[artifact] = await client.getArtifact(
           wsCfg.backend_workspace_id,
           wsCfg.backend_project_id,
@@ -65,8 +81,15 @@ export const pullPackTool = defineTool({
         kind: rev.kind,
         author: rev.author,
         filesWritten: r.filesWritten,
+        ...(skippedArtifacts.length > 0 ? { skippedArtifacts } : {}),
       });
     } catch (e) {
+      if (e instanceof UnsafePackNameError) {
+        return fail(
+          ctx.workspaceRoot ? "the revision names an unsafe file path" : e.message,
+          "the revision names a file a workspace would not produce; nothing was written",
+        );
+      }
       const failure = backendFailure(e, ctx);
       if (failure) return failure;
       throw e;

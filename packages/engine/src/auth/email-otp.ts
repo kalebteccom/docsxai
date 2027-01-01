@@ -61,17 +61,31 @@ export function httpJsonInboxProvider(options: Record<string, unknown>): InboxPr
     async waitForMessage({ to, since, timeoutMs }) {
       const deadline = Date.now() + timeoutMs;
       for (;;) {
-        const res = await fetch(opts.url);
-        if (res.ok) {
-          const parsed = (await res.json()) as {
-            messages?: Array<{ to?: string; received_at?: string; body?: string }>;
-          };
-          const hit = (parsed.messages ?? [])
-            .filter((m) => m.to === to && Date.parse(m.received_at ?? "") >= since)
-            .at(-1);
-          if (hit) {
-            return { to: hit.to!, receivedAt: Date.parse(hit.received_at!), body: hit.body ?? "" };
+        const remaining = Math.max(1, deadline - Date.now());
+        try {
+          const res = await fetch(opts.url, { signal: AbortSignal.timeout(remaining) });
+          if (res.ok) {
+            const parsed = (await res.json()) as {
+              messages?: Array<{ to?: string; received_at?: string; body?: string }>;
+            };
+            const hit = (parsed.messages ?? [])
+              .filter((m) => m.to === to && Date.parse(m.received_at ?? "") >= since)
+              .at(-1);
+            if (hit) {
+              return {
+                to: hit.to!,
+                receivedAt: Date.parse(hit.received_at!),
+                body: hit.body ?? "",
+              };
+            }
           }
+        } catch (e) {
+          if (e instanceof DOMException && (e.name === "TimeoutError" || e.name === "AbortError")) {
+            throw new AuthStrategyConfigError(
+              `email-otp: no message for the watched address arrived within ${timeoutMs}ms`,
+            );
+          }
+          throw e;
         }
         if (Date.now() >= deadline) {
           throw new AuthStrategyConfigError(

@@ -166,7 +166,9 @@ export async function runDrift(argv: string[]): Promise<number> {
   const against = parsed.values.get("--against");
   if (against === undefined) return usageError("pack --check", "--against <pack-dir> is required");
   const raw = parsed.values.get("--threshold");
-  const threshold = raw === undefined ? DEFAULT_THRESHOLD_PCT : Number(raw);
+  // `Number("")` is 0: an empty value would read as a threshold of zero.
+  const threshold =
+    raw === undefined ? DEFAULT_THRESHOLD_PCT : raw.trim() === "" ? Number.NaN : Number(raw);
   if (!Number.isFinite(threshold) || threshold < 0) {
     return usageError("pack --check", "--threshold needs a percentage >= 0");
   }

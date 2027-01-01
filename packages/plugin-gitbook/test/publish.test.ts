@@ -1614,4 +1614,32 @@ describe("gitbook publisher: screenshot names", () => {
     );
     expect(result.ok).toBe(true);
   });
+
+  it("does not archive a change request whose invalid id contains path traversal", async () => {
+    const dir = await makeWorkspace();
+    const projection = await projectDocPackToAdf({ workspaceDir: dir });
+    for (const badId of ["..", ".", "a/b", "a\\b", "a?b"]) {
+      server.changeRequestId = badId;
+      await expect(
+        createGitBookPublisher(LOOPBACK).publish(makeCtx(dir, projection, capture().log)),
+      ).rejects.toThrow(/did not return a usable id/);
+      expect(server.changeRequests.get(badId)?.status).not.toBe("archived");
+    }
+  });
+
+  it("refuses a symlinked fallback projection.json escaping the workspace", async () => {
+    const dir = await makeWorkspace();
+    const outside = await makeWorkspace();
+    const outsideProj = path.join(outside, "projection.json");
+    await fs.writeFile(
+      outsideProj,
+      JSON.stringify({ mode: "single", documents: [], warnings: [] }),
+    );
+    await fs.mkdir(path.join(dir, ".export", "adf"), { recursive: true });
+    await fs.symlink(outsideProj, path.join(dir, ".export", "adf", "projection.json"));
+    const ctx = makeCtx(dir, undefined as unknown as AdfProjection, capture().log);
+    await expect(createGitBookPublisher(LOOPBACK).publish(ctx)).rejects.toThrow(
+      /escapes workspace/,
+    );
+  });
 });

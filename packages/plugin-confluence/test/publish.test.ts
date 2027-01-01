@@ -3,10 +3,13 @@
 // attachment upload (the v2 resource answers 405), a retryable partial failure, token
 // masking, and the load-through-the-REAL-resolvePlugins end-to-end row.
 
+import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { promises as fs } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
   type AdfProjection,
@@ -15,8 +18,19 @@ import {
   projectDocPackToAdf,
   resolvePlugins,
 } from "@docsxai/engine";
+import {
+  assertConfluenceBaseUrl,
+  ConfluenceClient,
+  MAX_ATTACHMENT_PAGES,
+  MAX_RESPONSE_BYTES,
+  readBoundedText,
+} from "../src/confluence-client.js";
 import { createConfluencePublisher } from "../src/publisher.js";
+import { readRegularFile } from "../src/read-file.js";
 import { type FakeConfluence, startFakeConfluence } from "./fake-confluence.js";
+
+/** The fake Confluence server is plain http on loopback, which the publisher refuses unless told otherwise. */
+const LOOPBACK = { allowLoopbackHttp: true } as const;
 
 const PKG_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const TOKEN = "secret-api-token-abc123";
@@ -102,7 +116,7 @@ describe("confluence publisher, idempotency (fake server)", () => {
   it("publishes the same single-mode projection 3×: run 1 creates, runs 2-3 are all 'unchanged' with zero mutations", async () => {
     const dir = await makeWorkspace();
     const projection = await projectDocPackToAdf({ workspaceDir: dir });
-    const publisher = createConfluencePublisher();
+    const publisher = createConfluencePublisher(LOOPBACK);
 
     const run1 = await publisher.publish(makeCtx(dir, projection));
     expect(run1.ok).toBe(true);
@@ -129,7 +143,7 @@ describe("confluence publisher, idempotency (fake server)", () => {
       workspaceDir: dir,
       options: { mode: "page-tree", title: "Shop docs" },
     });
-    const publisher = createConfluencePublisher();
+    const publisher = createConfluencePublisher(LOOPBACK);
 
     const run1 = await publisher.publish(
       makeCtx(dir, projection, {}, { mode: "page-tree", title_prefix: "[Docs] " }),
@@ -158,7 +172,7 @@ describe("confluence publisher, idempotency (fake server)", () => {
 
   it("a prose mutation triggers exactly one page update (and no attachment re-uploads)", async () => {
     const dir = await makeWorkspace();
-    const publisher = createConfluencePublisher();
+    const publisher = createConfluencePublisher(LOOPBACK);
     const projection = await projectDocPackToAdf({
       workspaceDir: dir,
       options: { mode: "page-tree" },
@@ -195,7 +209,7 @@ describe("confluence publisher, idempotency (fake server)", () => {
   it("masks the API token as <CONFLUENCE_TOKEN> in errors even when the server echoes it", async () => {
     const dir = await makeWorkspace();
     const projection = await projectDocPackToAdf({ workspaceDir: dir });
-    const publisher = createConfluencePublisher();
+    const publisher = createConfluencePublisher(LOOPBACK);
     server.failEchoingToken = true;
 
     let message = "";
@@ -219,7 +233,7 @@ describe("confluence publisher, attachments on the v1 resource", () => {
   it("uploads through child/attachment (never the read-only v2 resource) and patches media file ids", async () => {
     const dir = await makeWorkspace();
     const projection = await projectDocPackToAdf({ workspaceDir: dir });
-    const run1 = await createConfluencePublisher().publish(makeCtx(dir, projection));
+    const run1 = await createConfluencePublisher(LOOPBACK).publish(makeCtx(dir, projection));
 
     expect(server.v2UploadAttempts).toBe(0);
     expect(server.counts.attachmentUploads).toBe(2);
@@ -232,7 +246,7 @@ describe("confluence publisher, attachments on the v1 resource", () => {
 
   it("re-uploads a changed screenshot as a new version of the same attachment", async () => {
     const dir = await makeWorkspace();
-    const publisher = createConfluencePublisher();
+    const publisher = createConfluencePublisher(LOOPBACK);
     const run1 = await publisher.publish(
       makeCtx(dir, await projectDocPackToAdf({ workspaceDir: dir })),
     );
@@ -261,7 +275,7 @@ describe("confluence publisher, partial failure", () => {
   it("surfaces the created page when an upload fails, and a retry updates it instead of duplicating", async () => {
     const dir = await makeWorkspace();
     const projection = await projectDocPackToAdf({ workspaceDir: dir });
-    const publisher = createConfluencePublisher();
+    const publisher = createConfluencePublisher(LOOPBACK);
     const warnLines: string[] = [];
     server.failAttachmentUploads = true;
 
@@ -301,7 +315,7 @@ describe("confluence publisher, partial failure", () => {
 });
 
 describe("confluence plugin, loads through the real engine plugin runtime", () => {
-  it("resolvePlugins({path: <built package>}) loads confluence:push and it publishes end-to-end", async () => {
+  it("resolvePlugins({path: <built package>}) loads confluence:push and refuses plain-http endpoints", async () => {
     const registerJs = path.join(PKG_ROOT, "dist", "register.js");
     await fs.access(registerJs); // built package required, run `pnpm -r build` first
 
@@ -316,12 +330,13 @@ describe("confluence plugin, loads through the real engine plugin runtime", () =
     expect(record?.status).toBe("loaded");
     expect(record?.artifacts).toEqual([{ kind: "publisher", name: "confluence:push" }]);
 
+    // The loaded publisher takes no test option, so it refuses the plain-http fake server.
     const projection = await projectDocPackToAdf({ workspaceDir: dir });
     const publisher = registry.getPublisher("confluence:push");
-    const result = await publisher.publish(makeCtx(dir, projection));
-    expect(result.ok).toBe(true);
-    expect(result.pages[0]!.action).toBe("created");
-    expect(server.counts.pageCreates).toBe(1);
+    await expect(publisher.publish(makeCtx(dir, projection))).rejects.toThrow(
+      "base_url must be https",
+    );
+    expect(server.counts.pageCreates).toBe(0);
   });
 
   it("is disabled (not loaded) when the egress capability is not operator-enabled", async () => {
@@ -332,5 +347,336 @@ describe("confluence plugin, loads through the real engine plugin runtime", () =
       enabledCapabilities: [],
     });
     expect(registry.pluginsInfo("confluence")?.status).toBe("disabled-by-capability-mismatch");
+  });
+});
+
+describe("confluence publisher security & edge cases", () => {
+  it("validates base_url: https required, no credentials, query, or fragment", async () => {
+    expect(assertConfluenceBaseUrl("https://acme.atlassian.net")).toBe(
+      "https://acme.atlassian.net",
+    );
+    expect(assertConfluenceBaseUrl("https://acme.atlassian.net///")).toBe(
+      "https://acme.atlassian.net",
+    );
+    const credentialedBaseUrl = new URL("https://acme.atlassian.net");
+    credentialedBaseUrl.username = "user";
+    credentialedBaseUrl.password = "pass";
+    for (const bad of [
+      "not-a-url",
+      "http://acme.atlassian.net",
+      credentialedBaseUrl.href.replace(/\/$/, ""),
+      "https://acme.atlassian.net?foo=bar",
+      "https://acme.atlassian.net#frag",
+      "https://acme.atlassian.net?",
+      "https://acme.atlassian.net#",
+      "https://acme.atlassian.net:8443",
+      "https://evil.example.com",
+      "https://169.254.169.254",
+      "https://atlassian.net",
+      "https://evil-atlassian.net",
+      "http://127.0.0.1:8080",
+    ]) {
+      expect(() => assertConfluenceBaseUrl(bad)).toThrow(/base_url/);
+    }
+    expect(assertConfluenceBaseUrl("http://127.0.0.1:8080", LOOPBACK)).toBe(
+      "http://127.0.0.1:8080",
+    );
+    expect(() => new ConfluenceClient("https://evil.example.com", EMAIL, TOKEN, (s) => s)).toThrow(
+      /atlassian\.net/,
+    );
+
+    const dir = await makeWorkspace();
+    const projection = await projectDocPackToAdf({ workspaceDir: dir });
+    await expect(
+      createConfluencePublisher().publish(
+        makeCtx(dir, projection, {}, { allowLoopbackHttp: true }),
+      ),
+    ).rejects.toThrow("base_url must be https");
+    expect(server.counts.pageCreates).toBe(0);
+  });
+
+  it("refuses attachment sourcePath outside workspace and symlinks, and recomputes sha256 from bytes", async () => {
+    const dir = await makeWorkspace();
+    const outside = await fs.mkdtemp(path.join(os.tmpdir(), "docsxai-confluence-outside-"));
+    tempDirs.push(outside);
+    const secretFile = path.join(outside, "secret.txt");
+    await fs.writeFile(secretFile, "super-secret", "utf8");
+
+    const publisher = createConfluencePublisher(LOOPBACK);
+
+    // Path traversal / outside workspace
+    const escaped = await projectDocPackToAdf({ workspaceDir: dir });
+    escaped.documents[0]!.attachments[0]!.sourcePath = secretFile;
+    await expect(publisher.publish(makeCtx(dir, escaped))).rejects.toThrow(/escapes workspace/);
+    expect(server.counts.pageCreates).toBe(0);
+
+    // Symlink escaping workspace
+    const extLink = path.join(dir, "docs", "checkout", "burned", "ext-link.png");
+    await fs.symlink(secretFile, extLink);
+    const symEscape = await projectDocPackToAdf({ workspaceDir: dir });
+    symEscape.documents[0]!.attachments[0]!.sourcePath = extLink;
+    await expect(publisher.publish(makeCtx(dir, symEscape))).rejects.toThrow(/escapes workspace/);
+    expect(server.counts.pageCreates).toBe(0);
+
+    // Symlink staying inside workspace (refused by readRegularFile)
+    const intLink = path.join(dir, "docs", "checkout", "burned", "int-link.png");
+    await fs.symlink(path.join(dir, "docs", "checkout", "burned", "step-1.png"), intLink);
+    const symInternal = await projectDocPackToAdf({ workspaceDir: dir });
+    symInternal.documents[0]!.attachments[0]!.sourcePath = intLink;
+    await expect(publisher.publish(makeCtx(dir, symInternal))).rejects.toThrow(/symlink/);
+    expect(server.counts.pageCreates).toBe(0);
+
+    // Forged sha256 is ignored; actual bytes are hashed.
+    const forged = await projectDocPackToAdf({ workspaceDir: dir });
+    const att0 = forged.documents[0]!.attachments[0]!;
+    const realSha = createHash("sha256")
+      .update(await fs.readFile(att0.sourcePath))
+      .digest("hex");
+    att0.sha256 = "0".repeat(64);
+    const res = await publisher.publish(makeCtx(dir, forged));
+    const uploaded = server.attachments.get(res.pages[0]!.id)!.get(att0.fileName)!;
+    expect(uploaded.comment).toBe(`docsxai-sha256:${realSha}`);
+
+    // Size cap enforced by readRegularFile.
+    const bigFile = path.join(dir, "docs", "checkout", "burned", "big.bin");
+    await fs.writeFile(bigFile, Buffer.alloc(64, 1));
+    await expect(readRegularFile(bigFile, 16)).rejects.toThrow(/larger than 16 bytes/);
+  });
+
+  it("refuses a FIFO attachment without hanging", async () => {
+    const dir = await makeWorkspace();
+    const fifo = path.join(dir, "docs", "checkout", "burned", "pipe.png");
+    try {
+      await promisify(execFile)("mkfifo", [fifo]);
+    } catch {
+      return; // skip if mkfifo unavailable
+    }
+    const projection = await projectDocPackToAdf({ workspaceDir: dir });
+    projection.documents[0]!.attachments[0]!.sourcePath = fifo;
+    await expect(
+      createConfluencePublisher(LOOPBACK).publish(makeCtx(dir, projection)),
+    ).rejects.toThrow(/not a regular file/);
+  });
+
+  it("uses Object.hasOwn on page_map so prototype keys like constructor/toString create pages", async () => {
+    const dir = await makeWorkspace();
+    const projection: AdfProjection = {
+      mode: "single",
+      documents: [
+        {
+          section: "constructor",
+          title: "Constructor section",
+          adf: { version: 1, type: "doc", content: [] },
+          attachments: [],
+        },
+        {
+          section: "toString",
+          title: "toString section",
+          adf: { version: 1, type: "doc", content: [] },
+          attachments: [],
+        },
+      ],
+      warnings: [],
+    };
+    const res = await createConfluencePublisher(LOOPBACK).publish(makeCtx(dir, projection, {}));
+    expect(res.pages.map((p) => [p.section, p.action])).toEqual([
+      ["constructor", "created"],
+      ["toString", "created"],
+    ]);
+  });
+
+  it("handles an empty page-tree projection without crashing", async () => {
+    const dir = await makeWorkspace();
+    const projection: AdfProjection = { mode: "page-tree", documents: [], warnings: [] };
+    const res = await createConfluencePublisher(LOOPBACK).publish(makeCtx(dir, projection));
+    expect(res.ok).toBe(true);
+    expect(res.pages).toEqual([]);
+    expect(server.totalMutations()).toBe(0);
+  });
+});
+
+describe("ConfluenceClient encoding, pagination, and timeout", () => {
+  it("encodes all path parameters and passes redirect:'error' + AbortSignal to fetch", async () => {
+    const calls: Array<{ url: string; init: RequestInit | undefined }> = [];
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      calls.push({ url: String(input), init });
+      return new Response(JSON.stringify({ results: [{ id: "att-1", title: "a.png" }] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) as typeof fetch;
+    try {
+      const client = new ConfluenceClient("https://acme.atlassian.net", EMAIL, TOKEN, (s) => s);
+      const id = "a/b?c#d";
+      const adf = { version: 1 as const, type: "doc" as const, content: [] };
+      await client.getPage(id);
+      await client.updatePage({ id, title: "t", version: 2, adf });
+      await client.getContentProperty(id, "k&1");
+      await client.createContentProperty(id, "k", "v");
+      await client.updateContentProperty(
+        id,
+        { id: "p/1?x", key: "k", value: "v", version: { number: 1 } },
+        "v2",
+      );
+      await client.listAttachments(id);
+      await client.uploadAttachment({
+        pageId: id,
+        fileName: "shot.png",
+        data: PNG_A,
+        comment: "c",
+        existingId: "e/1#2",
+      });
+
+      const enc = encodeURIComponent(id);
+      expect(calls.map((c) => new URL(c.url).pathname + new URL(c.url).search)).toEqual([
+        `/wiki/api/v2/pages/${enc}`,
+        `/wiki/api/v2/pages/${enc}`,
+        `/wiki/api/v2/pages/${enc}/properties?key=k%261`,
+        `/wiki/api/v2/pages/${enc}/properties`,
+        `/wiki/api/v2/pages/${enc}/properties/p%2F1%3Fx`,
+        `/wiki/api/v2/pages/${enc}/attachments?limit=250`,
+        `/wiki/rest/api/content/${enc}/child/attachment/e%2F1%232/data`,
+      ]);
+      for (const c of calls) {
+        expect(c.init?.redirect).toBe("error");
+        expect(c.init?.signal).toBeInstanceOf(AbortSignal);
+      }
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it("follows _links.next pagination and refuses cross-origin, repeated, and runaway links", async () => {
+    const client = new ConfluenceClient(server.baseUrl, EMAIL, TOKEN, (s) => s, LOOPBACK);
+    const page = await client.createPage({
+      spaceId: "777",
+      title: "Paged",
+      adf: { version: 1, type: "doc", content: [] },
+    });
+    for (let i = 0; i < 5; i++) {
+      await client.uploadAttachment({
+        pageId: page.id,
+        fileName: `img-${i}.png`,
+        data: PNG_A,
+        comment: `c-${i}`,
+      });
+    }
+
+    // Multi-page relative _links.next
+    server.attachmentPageSize = 2;
+    const listed = await client.listAttachments(page.id);
+    expect(listed.map((a) => a.title)).toEqual([
+      "img-0.png",
+      "img-1.png",
+      "img-2.png",
+      "img-3.png",
+      "img-4.png",
+    ]);
+
+    // Same-origin absolute _links.next works (one hop to a page without next)
+    server.attachmentPageSize = undefined;
+    const origFetch = globalThis.fetch;
+    let hop = 0;
+    globalThis.fetch = (async () => {
+      hop++;
+      if (hop === 1) {
+        return new Response(
+          JSON.stringify({
+            results: [{ id: "a1", title: "one.png" }],
+            _links: { next: `${server.baseUrl}/wiki/api/v2/pages/${page.id}/attachments?cursor=2` },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ results: [{ id: "a2", title: "two.png" }] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) as typeof fetch;
+    try {
+      const absListed = await client.listAttachments(page.id);
+      expect(absListed.map((a) => a.title)).toEqual(["one.png", "two.png"]);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+
+    // Cross-origin _links.next rejected
+    server.attachmentNextLink = "https://evil.example/wiki/api/v2/pages/1/attachments?cursor=2";
+    await expect(client.listAttachments(page.id)).rejects.toThrow(/escaped the configured origin/);
+
+    // Repeated _links.next rejected
+    server.attachmentNextLink = `/wiki/api/v2/pages/${page.id}/attachments?limit=250`;
+    await expect(client.listAttachments(page.id)).rejects.toThrow(/repeated _links\.next/);
+
+    // Runaway pagination capped at MAX_ATTACHMENT_PAGES
+    let seq = 0;
+    globalThis.fetch = (async () => {
+      seq++;
+      return new Response(
+        JSON.stringify({
+          results: [{ id: `a-${seq}`, title: `f-${seq}.png` }],
+          _links: { next: `/wiki/api/v2/pages/${page.id}/attachments?cursor=${seq}` },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }) as typeof fetch;
+    try {
+      await expect(client.listAttachments(page.id)).rejects.toThrow(
+        new RegExp(`exceeded ${MAX_ATTACHMENT_PAGES} pages`),
+      );
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it("enforces bounded response reads, masks tokens before truncating, and rejects symlink projections", async () => {
+    await expect(readBoundedText(new Response("x".repeat(100)), 10)).rejects.toThrow(
+      /over 10 bytes/,
+    );
+    expect(await readBoundedText(new Response("y".repeat(100)), 10, true)).toBe("y".repeat(10));
+
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response("x".repeat(495) + TOKEN, { status: 500 })) as typeof fetch;
+    try {
+      const client = new ConfluenceClient("https://acme.atlassian.net", EMAIL, TOKEN, (s) =>
+        s.split(TOKEN).join("<CONFLUENCE_TOKEN>"),
+      );
+      let msg = "";
+      try {
+        await client.getPage("1");
+      } catch (e) {
+        msg = (e as Error).message;
+      }
+      expect(msg).toContain("<CONF");
+      expect(msg).not.toContain(TOKEN.slice(0, 5));
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+
+    globalThis.fetch = (async () =>
+      new Response("a".repeat(MAX_RESPONSE_BYTES + 1), { status: 200 })) as typeof fetch;
+    try {
+      const client = new ConfluenceClient("https://acme.atlassian.net", EMAIL, TOKEN, (s) => s);
+      await expect(client.getPage("1")).rejects.toThrow(/over 8388608 bytes/);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+
+    const dir = await makeWorkspace();
+    const outside = await fs.mkdtemp(path.join(os.tmpdir(), "docsxai-confluence-proj-"));
+    tempDirs.push(outside);
+    const outsideProj = path.join(outside, "projection.json");
+    await fs.writeFile(
+      outsideProj,
+      JSON.stringify({ mode: "single", documents: [], warnings: [] }),
+    );
+    await fs.mkdir(path.join(dir, ".export", "adf"), { recursive: true });
+    await fs.symlink(outsideProj, path.join(dir, ".export", "adf", "projection.json"));
+    const ctx = makeCtx(dir, undefined as unknown as AdfProjection);
+    await expect(createConfluencePublisher(LOOPBACK).publish(ctx)).rejects.toThrow(
+      /escapes workspace/,
+    );
   });
 });

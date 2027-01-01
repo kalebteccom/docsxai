@@ -9,7 +9,9 @@ import {
   parseFlowFile,
   resolveFlowExtends,
   resolveWorkspacePath,
+  resolveWorkspacePathReal,
   WORKSPACE_CONFIG_FILE,
+  WorkspacePathEscapeError,
   type FlowFile,
 } from "@docsxai/engine";
 import { z } from "zod";
@@ -149,10 +151,17 @@ export async function listFlowFiles(workspace: string): Promise<string[]> {
       "write flows/<name>.flow.yaml first (a browser tool such as browxai finds the selectors)",
     );
   }
-  return entries
-    .filter((e) => e.endsWith(".flow.yaml"))
-    .sort()
-    .map((e) => resolveWorkspacePath(workspace, "flows", e));
+  const out: string[] = [];
+  for (const e of entries) {
+    if (!e.endsWith(".flow.yaml")) continue;
+    try {
+      out.push(await resolveWorkspacePathReal(workspace, "flows", e));
+    } catch (err) {
+      if (err instanceof WorkspacePathEscapeError) continue;
+      throw err;
+    }
+  }
+  return out.sort();
 }
 
 /** Parse every flow-file in the workspace into a name → FlowFile map (extends NOT resolved). */
@@ -173,7 +182,18 @@ export async function loadFlowsByName(workspace: string): Promise<Map<string, Fl
 /** Load one flow by name and resolve its `extends` chain into the merged flow. */
 export async function loadMergedFlow(workspace: string, name: string): Promise<FlowFile> {
   const loadFlowFile = async (n: string): Promise<FlowFile> => {
-    const fp = resolveWorkspacePath(workspace, "flows", `${n}.flow.yaml`);
+    let fp: string;
+    try {
+      fp = await resolveWorkspacePathReal(workspace, "flows", `${n}.flow.yaml`);
+    } catch (e) {
+      if (e instanceof WorkspacePathEscapeError) {
+        throw new ToolInputError(
+          `flow "${n}" escapes the workspace root`,
+          "keep flow-files and their symlink targets inside the workspace",
+        );
+      }
+      throw e;
+    }
     let text: string;
     try {
       text = await fs.readFile(fp, "utf8");

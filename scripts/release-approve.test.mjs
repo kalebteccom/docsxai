@@ -103,6 +103,12 @@ test("findStage matches version and tag and reports missing, duplicated and wron
   assert.equal(findStage([e({ version: "0.3.0-rc.3" })], VERSION, "next").problem, "missing");
   assert.match(findStage([e({ tag: "latest" })], VERSION, "next").problem, /wrong tag/);
   assert.match(findStage([e(), e({ id: "s2" })], VERSION, "next").problem, /duplicated/);
+  assert.match(
+    findStage([e({ id: "--registry=https://evil.example" })], VERSION, "next").problem,
+    /invalid stage id/,
+  );
+  assert.match(findStage([e({ id: "s1 extra" })], VERSION, "next").problem, /invalid stage id/);
+  assert.match(findStage([e({ id: "" })], VERSION, "next").problem, /invalid stage id/);
 });
 
 test("dry run prints the table and the approve commands in order, and approves nothing", async () => {

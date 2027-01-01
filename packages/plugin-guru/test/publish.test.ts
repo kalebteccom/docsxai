@@ -1350,4 +1350,41 @@ describe("guru publisher: names, titles and log lines", () => {
       "[A] [B] ",
     );
   });
+
+  it("drops links containing control characters in adfToHtml", () => {
+    const html = adfToHtml(
+      {
+        version: 1,
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [
+              {
+                type: "text",
+                text: "click",
+                marks: [{ type: "link", attrs: { href: "https://example.com/\r\nInjected" } }],
+              },
+            ],
+          },
+        ],
+      },
+      () => undefined,
+    );
+    expect(html).toBe("<p>click</p>");
+  });
+
+  it("refuses a symlinked fallback projection.json escaping the workspace", async () => {
+    const dir = await makeWorkspace();
+    const outside = await makeWorkspace();
+    const outsideProj = path.join(outside, "projection.json");
+    await fs.writeFile(
+      outsideProj,
+      JSON.stringify({ mode: "single", documents: [], warnings: [] }),
+    );
+    await fs.mkdir(path.join(dir, ".export", "adf"), { recursive: true });
+    await fs.symlink(outsideProj, path.join(dir, ".export", "adf", "projection.json"));
+    const ctx = makeCtx(dir, undefined as unknown as AdfProjection, capture().log);
+    await expect(createGuruPublisher(LOOPBACK).publish(ctx)).rejects.toThrow(/escapes workspace/);
+  });
 });

@@ -1349,4 +1349,32 @@ describe("sharepoint client: bounded reads", () => {
     expect(await readBoundedText(new Response("x".repeat(10)), 10)).toBe("x".repeat(10));
     expect(await readBoundedText(new Response("y".repeat(100)), 10, true)).toBe("y".repeat(10));
   });
+
+  it("rejects dot segments and backslashes in GraphClient itemPath", async () => {
+    const client = new GraphClient(
+      "https://graph.microsoft.com/v1.0",
+      { root: "drives/d1" },
+      "t",
+      (s) => s,
+    );
+    for (const bad of ["../secret", "a/./b", "a\\b"]) {
+      await expect(client.readText(bad)).rejects.toThrow(/dot segments or backslashes/);
+    }
+  });
+
+  it("refuses a symlinked fallback projection.json escaping the workspace", async () => {
+    const dir = await makeWorkspace();
+    const outside = await makeWorkspace();
+    const outsideProj = path.join(outside, "projection.json");
+    await fs.writeFile(
+      outsideProj,
+      JSON.stringify({ mode: "single", documents: [], warnings: [] }),
+    );
+    await fs.mkdir(path.join(dir, ".export", "adf"), { recursive: true });
+    await fs.symlink(outsideProj, path.join(dir, ".export", "adf", "projection.json"));
+    const ctx = makeCtx(dir, undefined as unknown as AdfProjection, capture().log);
+    await expect(createSharePointPublisher(LOOPBACK).publish(ctx)).rejects.toThrow(
+      /escapes workspace/,
+    );
+  });
 });

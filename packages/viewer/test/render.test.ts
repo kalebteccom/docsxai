@@ -444,7 +444,7 @@ describe("parseAnnotations", () => {
     const r = parseAnnotations(text);
     expect(r.records).toEqual([rec]);
     expect(r.notices).toEqual([
-      "4 annotations skipped: each needs a step name and copy text. Fix them in annotations.json, then run docsxai render.",
+      "4 annotations skipped: each needs a step name and a string copy field. Fix them in annotations.json, then run docsxai render.",
     ]);
     const one = parseAnnotations(JSON.stringify({ annotations: [rec, {}] }));
     expect(one.notices[0]).toMatch(/^1 annotation skipped:/);

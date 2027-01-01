@@ -64,9 +64,10 @@ export function pluginConfigProblem(
   for (const [key, value] of Object.entries(config)) {
     if (!URL_KEY_RE.test(key)) continue;
     const field = `plugin_config.${key}`;
+    if (typeof value !== "string") return `${field} must be a string URL`;
     let u: URL;
     try {
-      u = new URL(String(value));
+      u = new URL(value);
     } catch {
       return `${field} is not a valid URL`;
     }
@@ -81,7 +82,7 @@ export function pluginConfigProblem(
 
 /** The env vars named in `DOCSX_BACKEND_PUBLISHER_ENV` that are set. */
 export function publisherSecretsEnv(env: NodeJS.ProcessEnv): Record<string, string> {
-  const out: Record<string, string> = {};
+  const out: Record<string, string> = Object.create(null) as Record<string, string>;
   for (const name of csv(env[PUBLISHER_ENV_ENV])) {
     const v = env[name];
     if (typeof v === "string") out[name] = v;

@@ -1,3 +1,4 @@
+import { promises as fs } from "node:fs";
 import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PluginRegistryError } from "../src/plugins/registry.js";
@@ -319,5 +320,31 @@ describe("resolvePlugins, rejection statuses", () => {
     const record = registry.listPlugins()[0]!;
     expect(record.status).toBe("load-error");
     expect(record.statusReason).toMatch(/no "docsxai" field/);
+  });
+
+  it("load-errors a plugin whose manifest register path escapes the plugin directory", async () => {
+    const ws = await makeWorkspace();
+    const pluginDir = path.join(ws, "escape-plugin");
+    await fs.mkdir(pluginDir, { recursive: true });
+    await fs.writeFile(
+      path.join(pluginDir, "package.json"),
+      JSON.stringify({
+        name: "escape-plugin",
+        version: "1.0.0",
+        docsxai: {
+          apiVersion: "1.0.0",
+          namespace: "escape",
+          register: "../outside.js",
+          kinds: ["lint-rules"],
+        },
+      }),
+    );
+    const registry = await resolvePlugins({
+      workspaceDir: ws,
+      sources: [{ path: pluginDir }],
+    });
+    const record = registry.listPlugins()[0]!;
+    expect(record.status).toBe("load-error");
+    expect(record.statusReason).toMatch(/outside the plugin directory/);
   });
 });

@@ -63,6 +63,37 @@ describe("a tokens file that cannot be used", () => {
     );
   });
 
+  it("refuses a symlinked tokens file", async () => {
+    await writeRaw("real.json", JSON.stringify({ accent: "#2563eb" }));
+    await fs.symlink(path.join(ws, "real.json"), path.join(ws, "tokens.json"));
+    await fromTokens();
+    expect(await messageOf(loadBurnTheme(ws))).toContain("is a symlink");
+  });
+
+  it("refuses a tokens file behind a symlinked directory leaving the workspace", async () => {
+    const outside = await fs.mkdtemp(path.join(os.tmpdir(), "burn-theme-outside-"));
+    try {
+      await fs.writeFile(path.join(outside, "tokens.json"), JSON.stringify({ accent: "#2563eb" }));
+      await fs.symlink(outside, path.join(ws, "linked"), "dir");
+      await writeConfig({ burn: { theme: { from: "linked/tokens.json" } } });
+      expect(await messageOf(loadBurnTheme(ws))).toContain("is outside the workspace");
+    } finally {
+      await fs.rm(outside, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses a symlinked .docsxai.json", async () => {
+    const outside = await fs.mkdtemp(path.join(os.tmpdir(), "burn-theme-cfg-"));
+    try {
+      const target = path.join(outside, "cfg.json");
+      await fs.writeFile(target, JSON.stringify({ burn: { theme: {} } }));
+      await fs.symlink(target, path.join(ws, ".docsxai.json"));
+      expect(await messageOf(loadBurnTheme(ws))).toContain("is a symlink");
+    } finally {
+      await fs.rm(outside, { recursive: true, force: true });
+    }
+  });
+
   it.each([
     ["/etc/tokens.json", '"/etc/tokens.json" must be a path inside the workspace'],
     ["tokens.txt", '"tokens.txt" is not a .json file'],

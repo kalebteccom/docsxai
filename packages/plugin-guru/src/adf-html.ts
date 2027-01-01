@@ -58,9 +58,10 @@ export function escapeHtml(value: string): string {
 export type ImageResolver = (name: string) => string | undefined;
 
 function safeHref(href: unknown): string | null {
-  return typeof href === "string" && /^(https?:\/\/|mailto:)/i.test(href.trim())
-    ? href.trim()
-    : null;
+  if (typeof href !== "string") return null;
+  const trimmed = href.trim();
+  if (/[\p{Cc}\u2028\u2029]/u.test(trimmed)) return null;
+  return /^(https?:\/\/|mailto:)/i.test(trimmed) ? trimmed : null;
 }
 
 function inline(nodes: AdfNode[] | undefined): string {

@@ -64,6 +64,23 @@ export interface ValidationIssue {
   message: string;
 }
 
+/** True for an `http:` or `https:` URL with no embedded credentials. */
+function isHttpUrlWithoutCredentials(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return (
+      (url.protocol === "http:" || url.protocol === "https:") && !url.username && !url.password
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** Escape regex metacharacters so a literal filename cannot alter a pattern. */
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 /** Validate the manifest's shape + content. Synchronous; no I/O beyond what the caller already did. */
 export function validateManifest(m: unknown): ValidationIssue[] {
   const issues: ValidationIssue[] = [];
@@ -72,33 +89,39 @@ export function validateManifest(m: unknown): ValidationIssue[] {
     return [{ severity: "error", where, message: "manifest must be an object" }];
   }
   const o = m as Record<string, unknown>;
-  if (typeof o.name !== "string" || o.name.length === 0) {
+  const name = Object.hasOwn(o, "name") ? o.name : undefined;
+  const version = Object.hasOwn(o, "version") ? o.version : undefined;
+  const description = Object.hasOwn(o, "description") ? o.description : undefined;
+  const homepage = Object.hasOwn(o, "homepage") ? o.homepage : undefined;
+  const author = Object.hasOwn(o, "author") ? o.author : undefined;
+  if (typeof name !== "string" || name.length === 0) {
     issues.push({ severity: "error", where, message: "missing or empty `name`" });
   }
-  if (typeof o.version !== "string" || !/^\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(o.version)) {
+  if (typeof version !== "string" || !/^\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(version)) {
     issues.push({
       severity: "error",
       where,
-      message: `\`version\` must be semver (got ${JSON.stringify(o.version)})`,
+      message: `\`version\` must be semver (got ${JSON.stringify(version)})`,
     });
   }
-  if (typeof o.description !== "string" || o.description.length < 20) {
+  if (typeof description !== "string" || description.length < 20) {
     issues.push({
       severity: "warning",
       where,
       message: "`description` is missing or under 20 chars",
     });
   }
-  if (o.homepage !== undefined) {
-    if (typeof o.homepage !== "string" || !/^https?:\/\//.test(o.homepage)) {
+  if (homepage !== undefined) {
+    if (typeof homepage !== "string" || !isHttpUrlWithoutCredentials(homepage)) {
       issues.push({ severity: "warning", where, message: "`homepage` should be an http(s) URL" });
     }
   }
-  if (o.author !== undefined) {
+  if (author !== undefined) {
     if (
-      typeof o.author !== "object" ||
-      o.author === null ||
-      typeof (o.author as Record<string, unknown>).name !== "string"
+      typeof author !== "object" ||
+      author === null ||
+      !Object.hasOwn(author, "name") ||
+      typeof (author as Record<string, unknown>).name !== "string"
     ) {
       issues.push({ severity: "warning", where, message: "`author` should be { name: string }" });
     }
@@ -110,7 +133,7 @@ export function validateManifest(m: unknown): ValidationIssue[] {
 function parseFrontmatter(text: string): Record<string, string> | null {
   const m = /^---\n([\s\S]*?)\n---/.exec(text);
   if (!m) return null;
-  const out: Record<string, string> = {};
+  const out = Object.create(null) as Record<string, string>;
   for (const line of m[1]!.split(/\n/)) {
     const kv = /^(\w+):\s*(.+)$/.exec(line);
     if (kv) out[kv[1]!] = kv[2]!.trim();
@@ -174,7 +197,7 @@ export async function validatePluginBundle(
     }
     // Body should reference an underlying engine command of the same name (`docsxai <cmd>`).
     const body = text.slice(text.indexOf("---", 3) + 3);
-    if (!new RegExp(`\\bdocsxai\\s+${cmd}\\b`).test(body)) {
+    if (!new RegExp(`\\bdocsxai\\s+${escapeRegExp(cmd)}\\b`).test(body)) {
       issues.push({
         severity: "warning",
         where: `commands/${cmd}.md`,

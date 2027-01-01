@@ -255,7 +255,10 @@ export async function initWorkspace(opts: InitWorkspaceOptions): Promise<InitWor
 
   const created: string[] = [];
   for (const sub of ["flows", "docs", "auth", ".auth", ".viewer"]) {
-    await fs.mkdir(resolveWorkspacePath(dir, sub), { recursive: true });
+    await fs.mkdir(
+      resolveWorkspacePath(dir, sub),
+      sub === ".auth" ? { recursive: true, mode: 0o700 } : { recursive: true },
+    );
   }
   created.push("flows/", "docs/", "auth/", ".auth/", ".viewer/");
 

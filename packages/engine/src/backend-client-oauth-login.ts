@@ -1,7 +1,7 @@
 // OAuth 2.1 + PKCE login flow (`docsxai login --oauth`): drives the authorization-code handshake
 // against the backend's minimal authorization server. Re-exported from `./backend-client.js`.
 
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
 import {
   BackendClientError,
@@ -28,20 +28,48 @@ export async function oauthLogin(opts: OAuthLoginOptions): Promise<BackendTokenF
     rejectCode = reject;
   });
 
+  const expectedStateDigest = createHash("sha256").update(state).digest();
   const server = createServer((req, res) => {
-    const u = new URL(req.url ?? "/", "http://127.0.0.1");
+    let u: URL;
+    try {
+      u = new URL(req.url ?? "/", "http://127.0.0.1");
+    } catch {
+      res
+        .writeHead(400, {
+          "content-type": "text/plain",
+          "cache-control": "no-store",
+          "x-content-type-options": "nosniff",
+        })
+        .end("docsxai login: malformed callback request\n");
+      return;
+    }
     if (u.pathname !== "/callback") {
-      res.writeHead(404).end();
+      res
+        .writeHead(404, { "cache-control": "no-store", "x-content-type-options": "nosniff" })
+        .end();
       return;
     }
     const gotCode = u.searchParams.get("code");
-    if (u.searchParams.get("state") !== state || !gotCode) {
-      res.writeHead(400, { "content-type": "text/plain" });
+    const gotState = u.searchParams.get("state");
+    const gotStateDigest = createHash("sha256")
+      .update(gotState ?? "")
+      .digest();
+    const stateOk = gotState !== null && timingSafeEqual(gotStateDigest, expectedStateDigest);
+    if (!stateOk || !gotCode) {
+      res.writeHead(400, {
+        "content-type": "text/plain",
+        "cache-control": "no-store",
+        "x-content-type-options": "nosniff",
+      });
       res.end("docsxai login: state mismatch or missing code\n");
       rejectCode(new BackendClientError("OAuth redirect carried a bad state or no code"));
       return;
     }
-    res.writeHead(200, { "content-type": "text/plain" });
+    res.writeHead(200, {
+      "content-type": "text/plain",
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff",
+    });
     res.end("docsxai login complete, you can close this tab.\n");
     resolveCode(gotCode);
   });

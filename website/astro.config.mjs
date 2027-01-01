@@ -97,7 +97,10 @@ export default defineConfig({
             offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
             author: { "@type": "Organization", name: "Kalebtec", url: "https://kalebtec.com" },
             sameAs: ["https://github.com/kalebteccom/docsxai"],
-          }),
+          })
+            .replace(/</g, "\\u003c")
+            .replace(/\u2028/g, "\\u2028")
+            .replace(/\u2029/g, "\\u2029"),
         },
         { tag: "link", attrs: { rel: "icon", href: "/favicon.ico", sizes: "any" } },
         {

@@ -8,6 +8,7 @@
 
 import { COPIED_MS, FALLBACK_MS, copyAnnouncement, type CopyState } from "./viewer-copy.js";
 import {
+  flowAnnouncement,
   isEditableTarget,
   keyAction,
   stepAnnouncement,
@@ -158,7 +159,10 @@ function watchShot(shot: HTMLElement): void {
       retry.setAttribute("aria-disabled", "true");
       retry.textContent = ui.shot.retrying;
       shot.classList.add("is-loading");
-      img.src = src + (src.indexOf("?") >= 0 ? "&" : "?") + "retry=" + tries;
+      const hashAt = src.indexOf("#");
+      const base = hashAt >= 0 ? src.slice(0, hashAt) : src;
+      const hash = hashAt >= 0 ? src.slice(hashAt) : "";
+      img.src = base + (base.indexOf("?") >= 0 ? "&" : "?") + "retry=" + tries + hash;
     });
   if (io && shot.hasAttribute("data-anns")) io.observe(shot);
   if (img.complete) {
@@ -285,14 +289,16 @@ function moveTo(move: StepMove): boolean {
   if (!el) return false;
   el.focus({ preventScroll: true });
   el.scrollIntoView({ block: "start" });
-  const heading = el.querySelector("h2");
-  if (heading) announce(stepAnnouncement(to, items.length, heading.textContent ?? "", ui));
+  const h2 = el.querySelector("h2");
+  const id = h2 ? null : el.querySelector(".sd-id");
+  if (h2) announce(stepAnnouncement(to, items.length, h2.textContent ?? "", ui));
+  else if (id) announce(flowAnnouncement(to, items.length, id.textContent ?? "", ui));
   return true;
 }
 
 function followFlowLink(rel: "prev" | "next"): boolean {
   const a = document.querySelector<HTMLAnchorElement>('a[rel="' + rel + '"]');
-  if (!a) return false;
+  if (!a || /^(?:javascript|vbscript|data):/i.test(a.href.trim())) return false;
   window.location.href = a.href;
   return true;
 }

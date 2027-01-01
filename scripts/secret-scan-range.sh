@@ -18,7 +18,12 @@ die() {
   exit 2
 }
 
-is_commit() { git cat-file -e "$1^{commit}" 2>/dev/null; }
+is_commit() {
+  case "$1" in
+    "" | -*) return 1 ;;
+  esac
+  git cat-file -e "$1^{commit}" 2>/dev/null
+}
 
 head="${CI_COMMIT_SHA:-}"
 [ -n "$head" ] || head="$(git rev-parse HEAD 2>/dev/null)" || die "no HEAD commit"
@@ -31,20 +36,25 @@ fi
 base=""
 prev="${CI_PREV_COMMIT_SHA:-}"
 if [ -n "$prev" ] && [ -n "$(printf %s "$prev" | tr -d 0)" ]; then
-  is_commit "$prev" || git fetch --quiet --no-tags origin -- "$prev" 2>/dev/null || true
-  if is_commit "$prev" && git merge-base --is-ancestor "$prev" "$head"; then
-    base="$prev"
-  fi
+  case "$prev" in
+    -*) ;;
+    *)
+      is_commit "$prev" || git fetch --quiet --no-tags origin -- "$prev" 2>/dev/null || true
+      if is_commit "$prev" && git merge-base --is-ancestor -- "$prev" "$head"; then
+        base="$prev"
+      fi
+      ;;
+  esac
 fi
 
 if [ -z "$base" ]; then
   git fetch --quiet --no-tags origin "+refs/heads/main:refs/remotes/origin/main" ||
     die "no usable CI_PREV_COMMIT_SHA and cannot fetch origin/main"
-  base="$(git merge-base refs/remotes/origin/main "$head")" ||
+  base="$(git merge-base -- refs/remotes/origin/main "$head")" ||
     die "no merge base between origin/main and $head"
 fi
 
-count="$(git rev-list --count "$base..$head")"
+count="$(git rev-list --count "$base..$head" --)"
 echo "secret-scan: scanning $base..$head ($count commits)"
 if [ "$count" -eq 0 ]; then
   echo "secret-scan: range is empty (a re-run of an already scanned commit); nothing new to scan"
@@ -56,13 +66,16 @@ fi
 url="${CI_REPO_CLONE_URL:-}"
 [ -n "$url" ] || die "CI_REPO_CLONE_URL is not set; cannot make a full clone to scan"
 scan_dir="$(mktemp -d)"
-git clone --quiet --no-tags "$url" "$scan_dir/repo" || die "cannot clone $url for the scan"
+trap 'cd / && rm -rf "$scan_dir"' EXIT
+git clone --quiet --no-tags -- "$url" "$scan_dir/repo" || die "cannot clone repository for the scan"
 cd "$scan_dir/repo"
-is_commit "$head" || git fetch --quiet --no-tags origin "$head" || die "commit $head is not on origin"
+is_commit "$head" || git fetch --quiet --no-tags origin -- "$head" || die "commit $head is not on origin"
 is_commit "$base" || die "base $base is not in the fresh clone"
-exec trufflehog git "file://$scan_dir/repo" \
+rc=0
+trufflehog git "file://$scan_dir/repo" \
   --since-commit="$base" \
   --branch="$head" \
   --results=verified,unknown \
   --fail \
-  --no-update
+  --no-update || rc=$?
+exit "$rc"

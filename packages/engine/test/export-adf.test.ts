@@ -143,6 +143,18 @@ describe("markdownToAdf subset converter", () => {
       },
     ]);
   });
+
+  it("drops unsafe URI schemes from markdown links", () => {
+    expect(inlineMarkdownToAdf("[click](javascript:alert)")).toEqual([
+      { type: "text", text: "click" },
+    ]);
+    expect(inlineMarkdownToAdf("[click](data:text/html,<script>1</script>)")).toEqual([
+      { type: "text", text: "click" },
+    ]);
+    expect(inlineMarkdownToAdf("[click](//evil.example/x)")).toEqual([
+      { type: "text", text: "click" },
+    ]);
+  });
 });
 
 describe("projectDocPackToAdf", () => {

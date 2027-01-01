@@ -33,7 +33,7 @@ export interface UiStrings {
     announceDone: string;
     /** Viewer wording: `{kind}`, `{value}`. */
     announceFallback: string;
-    /** Starlight wording: `{kind}`. */
+    /** Starlight wording: `{kind}`, `{value}`. */
     announceFallbackSite: string;
   };
   kinds: Record<CopyKind, string>;
@@ -49,6 +49,8 @@ export interface UiStrings {
     opened: string;
     /** Description text by its English form (the key in `SHORTCUTS`). */
     descriptions: Readonly<Record<string, string>>;
+    /** Flow-card navigation labels shown on the index page (where arrow/Home/End move between flows). */
+    flowDescriptions: { next: string; prev: string; first: string; last: string };
     /** Key caps that differ from the English label. */
     keys: Readonly<Record<string, string>>;
   };
@@ -62,6 +64,8 @@ export interface UiStrings {
     shotLoaded: string;
     /** `{n}`, `{total}`, `{title}` */
     position: string;
+    /** `{n}`, `{total}`, `{title}` */
+    flowPosition: string;
   };
   shot: {
     /** `{id}`, `{file}` */
@@ -140,7 +144,7 @@ const EN: UiStrings = {
     announceFallback:
       "Clipboard unavailable. {kind} {value} is selected. Press Ctrl+C (Cmd+C on Mac) to copy.",
     announceFallbackSite:
-      "Clipboard unavailable. The {kind} is selected. Press Ctrl+C (Cmd+C on Mac) to copy.",
+      "Clipboard unavailable. The {kind} {value} is selected. Press Ctrl+C (Cmd+C on Mac) to copy.",
   },
   kinds: {
     "flow id": "flow id",
@@ -172,6 +176,12 @@ const EN: UiStrings = {
       "Hide the open call-out": "Hide the open call-out",
       "Open this list": "Open this list",
     },
+    flowDescriptions: {
+      next: "Next flow",
+      prev: "Previous flow",
+      first: "First flow",
+      last: "Last flow",
+    },
     keys: {},
   },
   step: {
@@ -180,6 +190,7 @@ const EN: UiStrings = {
     shotName: "Screenshot",
     shotLoaded: "{name} loaded.",
     position: "Step {n} of {total}: {title}",
+    flowPosition: "Flow {n} of {total}: {title}",
   },
   shot: {
     errorMsg:
@@ -190,9 +201,9 @@ const EN: UiStrings = {
     stillOne: " try. ",
     stillMany: " tries. ",
     missingWhy: "Missing screenshot: {file} was not found when this page was built.",
-    missingHow: "Capture it again with {command} then run {render}.",
+    missingHow: "Capture it again with {command}, then run {render}.",
     unsafe:
-      "Step name cannot be used as a file name; screenshot and write-up skipped. Rename it in the flow file, then run {run} and {render}.",
+      "Step name cannot be used as a file name (avoid /, backslash, .., :, or control chars); screenshot and write-up skipped. Rename it in the flow file, then run {run} and {render}.",
     thumbFailed: "Thumbnail failed to load. Open the flow to retry.",
     thumbMissing: "No screenshot yet. Open the flow to see how to capture it.",
   },
@@ -210,16 +221,16 @@ const EN: UiStrings = {
     noList: "annotations.json has no annotations list, {tail}",
     noCallouts: "so screenshots appear without call-outs. Fix the file, then run docsxai render.",
     skippedOne:
-      "{n} annotation skipped: needs a step name and copy text. Fix it in annotations.json, then run docsxai render.",
+      "{n} annotation skipped: needs a step name and a string copy field. Fix it in annotations.json, then run docsxai render.",
     skippedMany:
-      "{n} annotations skipped: each needs a step name and copy text. Fix them in annotations.json, then run docsxai render.",
+      "{n} annotations skipped: each needs a step name and a string copy field. Fix them in annotations.json, then run docsxai render.",
   },
   site: {
     description: "Step-by-step flows with annotated screenshots.",
     noFlows: "_(no flows yet: run `docsxai run`, then build the site again)_",
     flowsLabel: "Flows",
     missingWhy: "Missing screenshot for step {id}: file not found when this site was built.",
-    missingHow: "Capture it with {command} then build the site again.",
+    missingHow: "Capture it with {command}, then build the site again.",
     errorMsg: "Could not load screenshot for step {id}. Check your connection, then press Retry.",
     stepId: "Step id {copy}",
     zoomOpen: "Enlarge screenshot of step {id}",
@@ -244,7 +255,7 @@ const ES: UiStrings = {
     announceFallback:
       "Portapapeles no disponible. Texto seleccionado: {kind} {value}. Pulsa Ctrl+C (Cmd+C en Mac).",
     announceFallbackSite:
-      "Portapapeles no disponible. Texto seleccionado: {kind}. Pulsa Ctrl+C (Cmd+C en Mac).",
+      "Portapapeles no disponible. Texto seleccionado: {kind} {value}. Pulsa Ctrl+C (Cmd+C en Mac).",
   },
   kinds: {
     "flow id": "ID del flujo",
@@ -276,6 +287,12 @@ const ES: UiStrings = {
       "Hide the open call-out": "Ocultar la anotación abierta",
       "Open this list": "Abrir esta lista",
     },
+    flowDescriptions: {
+      next: "Flujo siguiente",
+      prev: "Flujo anterior",
+      first: "Primer flujo",
+      last: "Último flujo",
+    },
     keys: { Home: "Inicio", End: "Fin" },
   },
   step: {
@@ -284,6 +301,7 @@ const ES: UiStrings = {
     shotName: "Captura",
     shotLoaded: "{name} cargada.",
     position: "Paso {n} de {total}: {title}",
+    flowPosition: "Flujo {n} de {total}: {title}",
   },
   shot: {
     errorMsg:
@@ -296,7 +314,7 @@ const ES: UiStrings = {
     missingWhy: "Falta la captura: no se encontró {file} al generar esta página.",
     missingHow: "Para capturarla de nuevo, ejecuta {command} y después {render}.",
     unsafe:
-      "El nombre del paso no sirve como nombre de archivo; se omitieron la captura y la descripción. Renómbralo en el archivo del flujo y ejecuta {run} y {render}.",
+      "El nombre del paso no sirve como nombre de archivo (evita /, barra invertida, .., : o caracteres de control); se omitieron la captura y la descripción. Renómbralo en el archivo del flujo y ejecuta {run} y {render}.",
     thumbFailed: "No se pudo cargar la miniatura. Abre el flujo para reintentar.",
     thumbMissing: "Aún no hay captura. Abre el flujo para ver cómo capturarla.",
   },
@@ -315,9 +333,9 @@ const ES: UiStrings = {
     noCallouts:
       "por lo que las capturas se muestran sin anotaciones. Corrige el archivo y ejecuta docsxai render.",
     skippedOne:
-      "Se omitió {n} anotación: necesita el nombre de un paso y un texto. Corrígela en annotations.json y ejecuta docsxai render.",
+      "Se omitió {n} anotación: necesita el nombre de un paso y un campo copy de texto. Corrígela en annotations.json y ejecuta docsxai render.",
     skippedMany:
-      "Se omitieron {n} anotaciones: cada una necesita el nombre de un paso y un texto. Corrígelas en annotations.json y ejecuta docsxai render.",
+      "Se omitieron {n} anotaciones: cada una necesita el nombre de un paso y un campo copy de texto. Corrígelas en annotations.json y ejecuta docsxai render.",
   },
   site: {
     description: "Flujos paso a paso con capturas anotadas.",
@@ -413,9 +431,13 @@ export function retryWidthCh(ui: UiStrings): number {
   return Math.max(ui.shot.retry.length, ui.shot.retrying.length) + 1;
 }
 
-/** `s` as a double-quoted JavaScript string literal with the ellipsis written as an escape. */
+/** `s` as a double-quoted JavaScript string literal, safe inside `<script>` and older JS parsers. */
 export function jsString(s: string): string {
-  return JSON.stringify(s).replace(/\u2026/g, "\\u2026");
+  return JSON.stringify(s)
+    .replace(/</g, "\\u003c")
+    .replace(/\u2026/g, "\\u2026")
+    .replace(/\u2028/g, "\\u2028")
+    .replace(/\u2029/g, "\\u2029");
 }
 
 /**

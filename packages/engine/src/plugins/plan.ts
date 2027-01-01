@@ -159,13 +159,35 @@ export async function resolvePluginSources(
       continue;
     }
     const dir = path.dirname(pkgJsonPath);
+    const registerPath = path.resolve(dir, manifest.register);
+    let contained = registerPath.startsWith(dir + path.sep);
+    if (contained) {
+      try {
+        const realDir = await fs.realpath(dir);
+        const realReg = await fs.realpath(registerPath);
+        contained = realReg.startsWith(realDir + path.sep);
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== "ENOENT") contained = false;
+      }
+    }
+    if (!contained) {
+      out.push({
+        ok: false,
+        record: failureRecord(
+          name,
+          label,
+          `register "${manifest.register}" resolves outside the plugin directory`,
+        ),
+      });
+      continue;
+    }
     out.push({
       ok: true,
       candidate: {
         name,
         version,
         dir,
-        registerPath: path.resolve(dir, manifest.register),
+        registerPath,
         source: label,
         manifest,
       },

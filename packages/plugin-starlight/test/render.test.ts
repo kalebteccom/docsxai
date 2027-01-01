@@ -137,4 +137,33 @@ describe("starlight renderer plugin, real resolvePlugins path", () => {
       }),
     ).rejects.toThrow(/invalid accent color/);
   });
+
+  it("rejects null bytes in config.logo and ignores inherited config properties", async () => {
+    const dir = await makeWorkspace();
+    const registry = await resolvePlugins({ workspaceDir: dir, sources: [{ path: PKG_ROOT }] });
+    const renderer = registry.getRenderer("starlight:site");
+
+    await expect(
+      renderer.render({
+        workspaceDir: dir,
+        outDir: path.join(dir, "bad-logo"),
+        flows: [],
+        config: { logo: "logo.png\0.txt" },
+        log: noopLog,
+      }),
+    ).rejects.toThrow(/null bytes/);
+
+    const outDir = path.join(dir, "inherited-site");
+    const inherited = Object.create({ title: "Inherited Title", build: true });
+    const res = await renderer.render({
+      workspaceDir: dir,
+      outDir,
+      flows: ["login"],
+      config: inherited,
+      log: noopLog,
+    });
+    expect(res.ok).toBe(true);
+    const config = await fs.readFile(path.join(outDir, "astro.config.mjs"), "utf8");
+    expect(config).not.toContain("Inherited Title");
+  });
 });

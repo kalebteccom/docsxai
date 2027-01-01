@@ -241,12 +241,16 @@ export class BackendStateCache {
 
   private decrypt(envelope: AuthCacheEnvelope): string {
     try {
-      const decipher = createDecipheriv(
-        "aes-256-gcm",
-        this.key,
-        Buffer.from(envelope.iv, "base64"),
-      );
-      decipher.setAuthTag(Buffer.from(envelope.tag, "base64"));
+      if (envelope.schema !== "docsxai/auth-cache@1" || envelope.alg !== "aes-256-gcm") {
+        throw new Error("unsupported auth-cache envelope schema or algorithm");
+      }
+      const iv = Buffer.from(envelope.iv, "base64");
+      const tag = Buffer.from(envelope.tag, "base64");
+      if (iv.length !== 12 || tag.length !== 16) {
+        throw new Error("invalid GCM iv or auth tag length");
+      }
+      const decipher = createDecipheriv("aes-256-gcm", this.key, iv, { authTagLength: 16 });
+      decipher.setAuthTag(tag);
       return Buffer.concat([
         decipher.update(Buffer.from(envelope.ciphertext, "base64")),
         decipher.final(),

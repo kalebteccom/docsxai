@@ -144,6 +144,32 @@ describe("zipDocPack", () => {
     expect(entries.some((e) => e.endsWith("link.txt"))).toBe(false);
   });
 
+  it("skips symlinks whose real target is excluded and breaks directory symlink cycles", async () => {
+    await fs.symlink(
+      path.join(workspace, ".auth", "editor.json"),
+      path.join(workspace, "docs", "f1", "leaked-auth.json"),
+    );
+    await fs.symlink(
+      path.join(workspace, "docs", "f1", "halts", "s.png"),
+      path.join(workspace, "docs", "f1", "leaked-halt.png"),
+    );
+    await fs.symlink(
+      path.join(workspace, ".viewer", "index.html"),
+      path.join(workspace, "docs", "f1", "leaked-viewer.html"),
+    );
+    await fs.symlink(
+      path.join(workspace, "docs", "f1"),
+      path.join(workspace, "docs", "f1", "loop"),
+    );
+    const out = path.join(outDir, "pack.zip");
+    await zipDocPack({ workspace, output: out });
+    const entries = Object.keys(await readArchive(out));
+    expect(entries).not.toContain("docs/f1/leaked-auth.json");
+    expect(entries).not.toContain("docs/f1/leaked-halt.png");
+    expect(entries).not.toContain("docs/f1/leaked-viewer.html");
+    expect(entries.some((e) => e.includes("loop/"))).toBe(false);
+  });
+
   it("is deterministic, two zips of the same tree are byte-identical, mtime pinned", async () => {
     const out1 = path.join(outDir, "a.zip");
     const out2 = path.join(outDir, "b.zip");

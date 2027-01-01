@@ -41,7 +41,11 @@ export function readPackages(file = resolve(here, "release-publish.sh")) {
 
 /** Default `run`: spawn without a shell, return what the caller needs. */
 export function defaultRun(cmd, args, env) {
-  const r = spawnSync(cmd, args, { encoding: "utf8", env: { ...process.env, ...env } });
+  const r = spawnSync(cmd, args, {
+    encoding: "utf8",
+    env: { ...process.env, ...env },
+    timeout: 120_000,
+  });
   return {
     status: r.status ?? 1,
     stdout: r.stdout ?? "",
@@ -92,7 +96,11 @@ export function findStage(json, version, distTag) {
   if (ok.length === 0)
     return { problem: `wrong tag (${hits.map(tagOf).join(", ")}, want ${distTag})` };
   if (ok.length > 1) return { problem: `duplicated (${ok.map((e) => pick(e).id).join(", ")})` };
-  return pick(ok[0]);
+  const picked = pick(ok[0]);
+  if (!picked.id || picked.id.startsWith("-") || /\s/.test(picked.id)) {
+    return { problem: `invalid stage id (${picked.id})` };
+  }
+  return picked;
 }
 
 export function formatTable(header, rows) {

@@ -170,6 +170,7 @@ export async function startHttpServer(opts: HttpServerOptions): Promise<RunningH
 
   async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     if (!hostHeaderAllowed(req.headers.host, allowedHosts)) return reject(res, 403);
+    if (Array.isArray(req.headers.origin)) return reject(res, 403);
     if (!originAllowed(headerValue(req, "origin"), allowedHosts, boundPort, allowedOrigins))
       return reject(res, 403);
     if (!verifyBearer(headerValue(req, "authorization"))) {

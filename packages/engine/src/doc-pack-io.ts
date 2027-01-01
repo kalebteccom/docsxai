@@ -140,7 +140,10 @@ export async function uploadScreenshotBlobs(
       skipped++;
       continue;
     }
-    const data = await fs.readFile(resolveWorkspacePath(workspace, "docs", rel));
+    const data = await readFileInside(workspace, "docs", rel);
+    if (data === null) {
+      throw new Error(`screenshot ${rel} is missing or escapes the workspace`);
+    }
     const stored = await blobs.putBlob(data);
     if (stored.sha256 !== ref.sha256) {
       throw new Error(

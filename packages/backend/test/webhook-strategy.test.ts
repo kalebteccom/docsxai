@@ -156,6 +156,19 @@ describe("pr-comment strategy", () => {
     expect(result.ok).toBe(false);
     expect(ghRequests).toHaveLength(0);
   });
+
+  it("rejects traversal commit SHAs and non-positive/fractional PR numbers", async () => {
+    for (const payload of [
+      { head_commit: { id: "../../admin/foo" } },
+      { after: "59b20b8d5c6ff8d09518454d4dd8b7b30f095ab5/extra" },
+      { pull_request: { number: -1 } },
+      { pull_request: { number: 1.5 } },
+    ]) {
+      const result = await runStrategy(makeJob("pr-comment", payload), run, deps());
+      expect(result.ok).toBe(false);
+    }
+    expect(ghRequests).toHaveLength(0);
+  });
 });
 
 describe("viewer-refresh strategy", () => {

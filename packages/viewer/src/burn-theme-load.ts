@@ -13,7 +13,7 @@ import {
 } from "./burn-theme-config.js";
 import { flattenTokens, type TokenLeaves } from "./burn-theme-tokens.js";
 import { parseFontMetrics, type FontMetrics } from "./font-metrics.js";
-import { MAX_JSON_BYTES, readRegularFile } from "./safe-read.js";
+import { MAX_JSON_BYTES, UnsafeFileError, readRegularFile } from "./safe-read.js";
 
 export const WORKSPACE_CONFIG_FILE = ".docsxai.json";
 const SOURCE = `${WORKSPACE_CONFIG_FILE} burn.theme`;
@@ -60,17 +60,25 @@ export async function loadThemeFont(theme: BurnTheme): Promise<ThemeFont | undef
 async function readTokens(workspace: string, from: string): Promise<TokenLeaves> {
   const file = workspaceFile(workspace, from);
   if (file === null) throw new BurnThemeError(SOURCE, [`from: "${from}" is outside the workspace`]);
+  const realRoot = await fs.realpath(workspace).catch(() => null);
+  const realFile = await fs.realpath(file).catch(() => null);
+  if (realRoot !== null && realFile !== null) {
+    const rel = path.relative(realRoot, realFile);
+    if (rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+      throw new BurnThemeError(SOURCE, [`from: "${from}" is outside the workspace`]);
+    }
+  }
   let text: string;
   try {
-    text = await fs.readFile(file, "utf8");
-  } catch {
+    text = (await readRegularFile(file, MAX_JSON_BYTES)).toString("utf8");
+  } catch (e) {
+    if (e instanceof UnsafeFileError) {
+      throw new BurnThemeError(SOURCE, [
+        `from: ${from} does not exist or cannot be read (${e.reason})`,
+      ]);
+    }
     throw new BurnThemeError(SOURCE, [
       `from: ${from} does not exist or cannot be read (looked in ${workspace})`,
-    ]);
-  }
-  if (Buffer.byteLength(text) > MAX_JSON_BYTES) {
-    throw new BurnThemeError(SOURCE, [
-      `from: ${from} is larger than ${MAX_JSON_BYTES / (1024 * 1024)} MiB`,
     ]);
   }
   try {
@@ -83,8 +91,13 @@ async function readTokens(workspace: string, from: string): Promise<TokenLeaves>
 async function readConfig(workspace: string): Promise<Record<string, unknown> | undefined> {
   let text: string;
   try {
-    text = await fs.readFile(path.join(workspace, WORKSPACE_CONFIG_FILE), "utf8");
-  } catch {
+    text = (
+      await readRegularFile(path.join(workspace, WORKSPACE_CONFIG_FILE), MAX_JSON_BYTES)
+    ).toString("utf8");
+  } catch (e) {
+    if (e instanceof UnsafeFileError) {
+      throw new Error(`${WORKSPACE_CONFIG_FILE}: ${e.reason}`);
+    }
     return undefined;
   }
   try {

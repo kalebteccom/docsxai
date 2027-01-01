@@ -91,6 +91,9 @@ describe("webhook-config CRUD", () => {
   it("rejects a malformed repo", async () => {
     expect((await put({ ...VALID, repo: "not-a-repo" })).status).toBe(400);
     expect((await put({ ...VALID, repo: "a/b/c" })).status).toBe(400);
+    expect((await put({ ...VALID, repo: "../evil" })).status).toBe(400);
+    expect((await put({ ...VALID, repo: "org/.." })).status).toBe(400);
+    expect((await put({ ...VALID, repo: "./repo" })).status).toBe(400);
   });
 
   it("rejects unknown or empty events", async () => {

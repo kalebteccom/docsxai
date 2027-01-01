@@ -143,6 +143,28 @@ describe("validateManifest", () => {
     });
     expect(issues.find((i) => i.message.match(/homepage/))?.severity).toBe("warning");
   });
+
+  it("warns on credentialed homepage URL and ignores inherited prototype properties", () => {
+    const credentialedHomepage = new URL("https://example.com");
+    credentialedHomepage.username = "user";
+    credentialedHomepage.password = "pass";
+    const credIssues = validateManifest({
+      name: "x",
+      version: "0.1.0",
+      description: "ok ok ok ok ok ok ok ok ok ok",
+      homepage: credentialedHomepage.href.replace(/\/$/, ""),
+    });
+    expect(credIssues.find((i) => i.message.match(/homepage/))?.severity).toBe("warning");
+
+    const inherited = Object.create({
+      name: "inherited",
+      version: "1.0.0",
+      description: "ok ok ok ok ok ok ok ok ok ok",
+    });
+    const issues = validateManifest(inherited);
+    expect(issues.some((i) => i.message.includes("`name`"))).toBe(true);
+    expect(issues.some((i) => i.message.includes("`version`"))).toBe(true);
+  });
 });
 
 describe("validatePluginBundle (static validation)", () => {

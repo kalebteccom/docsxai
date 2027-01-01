@@ -58,8 +58,10 @@ function isExcluded(relPath: string, includeViewer: boolean): boolean {
 
 async function collectFiles(
   workspace: string,
+  realWorkspace: string,
   relDir: string,
   includeViewer: boolean,
+  visitedRealDirs: Set<string>,
   out: string[],
 ): Promise<void> {
   const entries = await fs.readdir(resolveWorkspacePath(workspace, relDir), {
@@ -69,23 +71,28 @@ async function collectFiles(
   for (const entry of entries) {
     const rel = relDir ? `${relDir}/${entry.name}` : entry.name;
     if (isExcluded(rel, includeViewer)) continue;
-    if (entry.isDirectory()) {
-      await collectFiles(workspace, rel, includeViewer, out);
-    } else if (entry.isFile()) {
-      out.push(rel);
-    } else if (entry.isSymbolicLink()) {
+    const lexical = resolveWorkspacePath(workspace, rel);
+    let realTarget: string;
+    let stat;
+    try {
       // The archive is a hand-off artifact: follow a symlink only if its target stays inside the
-      // workspace: a link escaping the root must not exfiltrate whatever it points at.
-      let stat;
-      try {
-        await resolveWorkspacePathReal(workspace, rel);
-        stat = await fs.stat(resolveWorkspacePath(workspace, rel));
-      } catch (e) {
-        if (e instanceof WorkspacePathEscapeError) continue;
-        continue; // broken symlink, nothing to archive
-      }
-      if (stat.isDirectory()) await collectFiles(workspace, rel, includeViewer, out);
-      else if (stat.isFile()) out.push(rel);
+      // workspace and does not resolve into an excluded path.
+      await resolveWorkspacePathReal(workspace, rel);
+      realTarget = await fs.realpath(lexical);
+      stat = await fs.stat(realTarget);
+    } catch (e) {
+      if (e instanceof WorkspacePathEscapeError) continue;
+      if (entry.isSymbolicLink()) continue; // broken symlink or cycle, nothing to archive
+      throw e;
+    }
+    const relReal = path.relative(realWorkspace, realTarget).split(path.sep).join("/");
+    if (isExcluded(relReal, includeViewer)) continue;
+    if (stat.isDirectory()) {
+      if (visitedRealDirs.has(realTarget)) continue;
+      visitedRealDirs.add(realTarget);
+      await collectFiles(workspace, realWorkspace, rel, includeViewer, visitedRealDirs, out);
+    } else if (stat.isFile()) {
+      out.push(rel);
     }
   }
 }
@@ -104,27 +111,37 @@ export async function zipDocPack(opts: ZipOptions): Promise<ZipResult> {
     throw new ZipError(`${output} is a directory, but --out needs a .zip file path`);
   }
 
+  const realWorkspace = await fs.realpath(workspace);
+  const visitedRealDirs = new Set<string>([realWorkspace]);
   const includesAll = includeViewer ? [...DEFAULT_INCLUDES, ".viewer/"] : DEFAULT_INCLUDES;
   const files: string[] = [];
   let anyIncludePresent = false;
   for (const inc of includesAll) {
     const rel = inc.endsWith("/") ? inc.slice(0, -1) : inc;
+    const lexical = resolveWorkspacePath(workspace, rel);
     let stat;
     try {
-      stat = await fs.stat(resolveWorkspacePath(workspace, rel));
+      stat = await fs.stat(lexical);
     } catch {
       continue; // skip absent
     }
+    let realTarget: string;
     try {
       // A top-level entry that is a link out of the workspace is left out, like one found below it.
       await resolveWorkspacePathReal(workspace, rel);
+      realTarget = await fs.realpath(lexical);
     } catch (e) {
       if (e instanceof WorkspacePathEscapeError) continue;
       throw e;
     }
+    const relReal = path.relative(realWorkspace, realTarget).split(path.sep).join("/");
+    if (isExcluded(relReal, includeViewer)) continue;
+    if (stat.isDirectory() && visitedRealDirs.has(realTarget)) continue;
     anyIncludePresent = true;
-    if (stat.isDirectory()) await collectFiles(workspace, rel, includeViewer, files);
-    else files.push(rel);
+    if (stat.isDirectory()) {
+      visitedRealDirs.add(realTarget);
+      await collectFiles(workspace, realWorkspace, rel, includeViewer, visitedRealDirs, files);
+    } else files.push(rel);
   }
   if (!anyIncludePresent) {
     throw new ZipError(`workspace ${workspace} has nothing to zip (no flows/ or docs/ found)`);

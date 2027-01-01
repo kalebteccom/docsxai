@@ -10,7 +10,7 @@ import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { writeFileAtomic } from "./atomic-write.js";
 import { StyleArtifact } from "./doc-pack.js";
 import { toPosix } from "./posix-path.js";
-import { resolveWorkspacePath } from "./workspace.js";
+import { readFileInside, resolveWorkspacePath } from "./workspace.js";
 
 export class StyleError extends Error {
   constructor(
@@ -133,8 +133,8 @@ export function scanTextForJargon(text: string, file: string, categories: string
   const hits: JargonHit[] = [];
   const lines = text.split(/\n/);
   for (const category of categories) {
-    const pattern = JARGON_PATTERNS[category];
-    if (!pattern) continue;
+    if (!Object.hasOwn(JARGON_PATTERNS, category)) continue;
+    const pattern = JARGON_PATTERNS[category]!;
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i]!;
       // reset stateful flag-`g` regex each pass
@@ -169,8 +169,9 @@ export async function scanWorkspaceForJargon(
       if (!f.endsWith(".md")) continue;
       const abs = resolveWorkspacePath(workspace, "docs", ent.name, f);
       const rel = toPosix(path.relative(path.resolve(workspace), abs));
-      const text = await fs.readFile(abs, "utf8").catch(() => "");
-      hits.push(...scanTextForJargon(text, rel, categories));
+      const buf = await readFileInside(workspace, "docs", ent.name, f);
+      if (buf === null) continue;
+      hits.push(...scanTextForJargon(buf.toString("utf8"), rel, categories));
     }
   }
   return hits;

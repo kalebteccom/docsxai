@@ -86,6 +86,31 @@ describe("mapEvents", () => {
     expect(flow.notes).toEqual(["step fill-password_field: secret value left empty, supply one"]);
   });
 
+  it("names root URLs with trailing slashes as open-home", () => {
+    const flow = mapEvents([
+      { kind: "navigate", url: "https://example.com/" },
+      { kind: "navigate", url: "https://example.com///" },
+    ]);
+    expect(flow.steps.map((s) => s.id)).toEqual(["open-home", "open-home-2"]);
+  });
+
+  it("deduplicates secret notes on merged fills and drops stale secret notes when overwritten", () => {
+    const stillSecret = mapEvents([
+      { kind: "fill", target: { tag: "input", testId: "password" }, value: "a", secret: true },
+      { kind: "fill", target: { tag: "input", testId: "password" }, value: "ab", secret: true },
+    ]);
+    expect(stillSecret.notes).toEqual([
+      "step fill-password_field: secret value left empty, supply one",
+    ]);
+
+    const overwritten = mapEvents([
+      { kind: "fill", target: { tag: "input", testId: "password" }, value: "a", secret: true },
+      { kind: "fill", target: { tag: "input", testId: "password" }, value: "visible" },
+    ]);
+    expect(overwritten.steps[0]).toMatchObject({ action: "fill", value: "visible" });
+    expect(overwritten.notes).toEqual([]);
+  });
+
   it("writes a weak locator and reports it, and skips a target with nothing to go on", () => {
     const flow = mapEvents([
       { kind: "click", target: { css: "main > div.card" } },

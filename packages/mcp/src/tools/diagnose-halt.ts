@@ -6,7 +6,8 @@ import {
   buildDiagnoseReport,
   launchPlaywrightSession,
   probeLive,
-  resolveWorkspacePath,
+  resolveWorkspacePathReal,
+  WorkspacePathEscapeError,
   type DiagnoseReport,
 } from "@docsxai/engine";
 import { z } from "zod";
@@ -73,13 +74,24 @@ export const diagnoseHaltTool = defineTool({
         ? (flow.locators[step.target.slice(1)] ?? step.target)
         : step.target
       : undefined;
-    const haltScreenshotAbsPath = resolveWorkspacePath(
-      ws,
-      "docs",
-      args.flow,
-      "halts",
-      `${args.step}.png`,
-    );
+    let haltScreenshotAbsPath: string;
+    try {
+      haltScreenshotAbsPath = await resolveWorkspacePathReal(
+        ws,
+        "docs",
+        args.flow,
+        "halts",
+        `${args.step}.png`,
+      );
+    } catch (e) {
+      if (e instanceof WorkspacePathEscapeError) {
+        return fail(
+          `halt screenshot path for flow "${args.flow}" step "${args.step}" escapes the workspace root`,
+          "keep docs/ and its symlink targets inside the workspace directory",
+        );
+      }
+      throw e;
+    }
 
     let liveSession: Awaited<ReturnType<typeof launchPlaywrightSession>> | undefined;
     const liveProbe =

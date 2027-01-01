@@ -8,7 +8,7 @@
 
 import { existsSync, promises as fs } from "node:fs";
 import * as path from "node:path";
-import { parseAuthStrategyFile } from "./auth.js";
+import { parseAuthStrategyFile, storageStateFileName } from "./auth.js";
 import { redactUrl, redactUrlsIn, shellQuote } from "./cli-messages.js";
 import {
   EGRESS_DENY_PRIVATE_ENV,
@@ -276,7 +276,7 @@ export async function checkAuth(workspaceDir: string, now: number): Promise<Doct
     },
   ];
   // Cached-session freshness for the default role (the one `run` loads).
-  const sessionPath = resolveWorkspacePath(workspaceDir, ".auth", `${role}.json`);
+  const sessionPath = resolveWorkspacePath(workspaceDir, ".auth", storageStateFileName(role));
   const sessionText = await readTextIfExists(sessionPath);
   if (sessionText === null) {
     checks.push({

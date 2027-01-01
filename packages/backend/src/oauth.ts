@@ -5,7 +5,7 @@
 // Secret hygiene: codes and tokens are random 32-byte values handed to the client once; the server
 // retains only their sha256 hashes. Nothing in this module logs or throws a secret value.
 
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 
 export const AUTH_CODE_TTL_MS = 5 * 60_000;
 export const ACCESS_TOKEN_TTL_S = 3600;
@@ -66,6 +66,7 @@ export class OAuthIssuer {
 
   /** Mint a single-use authorization code bound to the PKCE challenge + redirect URI. */
   issueCode(opts: { challenge: string; redirectUri: string; scope?: string | null }): string {
+    this.sweep();
     const code = randomBytes(32).toString("base64url");
     this.codes.set(hash(code), {
       challenge: opts.challenge,
@@ -90,8 +91,12 @@ export class OAuthIssuer {
         "redirect_uri does not match the authorization request",
       );
     }
-    const computed = createHash("sha256").update(opts.verifier).digest("base64url");
-    if (computed !== entry.challenge) {
+    const computed = Buffer.from(
+      createHash("sha256").update(opts.verifier).digest("base64url"),
+      "utf8",
+    );
+    const expected = Buffer.from(entry.challenge, "utf8");
+    if (computed.length !== expected.length || !timingSafeEqual(computed, expected)) {
       throw new OAuthError("invalid_grant", "PKCE verification failed (code_verifier mismatch)");
     }
     return this.issueTokens(entry.scope);
@@ -148,5 +153,10 @@ export function isLoopbackRedirectUri(uri: string): boolean {
   } catch {
     return false;
   }
-  return u.protocol === "http:" && ["127.0.0.1", "[::1]", "localhost"].includes(u.hostname);
+  return (
+    u.protocol === "http:" &&
+    !u.username &&
+    !u.password &&
+    ["127.0.0.1", "[::1]", "localhost"].includes(u.hostname)
+  );
 }

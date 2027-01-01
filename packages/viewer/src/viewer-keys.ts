@@ -135,6 +135,16 @@ export function stepAnnouncement(
   return fmt(ui.step.position, { n: index + 1, total: count, title });
 }
 
+/** Text for the live region after a flow-card change on the index page. */
+export function flowAnnouncement(
+  index: number,
+  count: number,
+  title: string,
+  ui: UiStrings = uiStrings(),
+): string {
+  return fmt(ui.step.flowPosition, { n: index + 1, total: count, title });
+}
+
 /** True for a focus target whose keys belong to it (text fields, select, contenteditable). */
 export function isEditableTarget(tagName: string, type: string | null, editable: boolean): boolean {
   if (editable) return true;

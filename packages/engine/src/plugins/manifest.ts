@@ -17,6 +17,8 @@ export const RESERVED_NAMESPACES: ReadonlyArray<string> = [
   "site-docs",
   "core",
   "plugins",
+  "constructor",
+  "prototype",
 ];
 
 export const PLUGIN_KINDS = ["publisher", "renderer", "lint-rules", "auth-strategy"] as const;

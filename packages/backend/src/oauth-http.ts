@@ -9,10 +9,11 @@ import { JSON_BODY_LIMIT_BYTES, OAUTH_CLIENT_ID } from "./api.js";
 import { bearerToken, readBody, sendJson } from "./http.js";
 import { isLoopbackRedirectUri, OAuthError, type OAuthIssuer } from "./oauth.js";
 
-/** State the OAuth handlers need from the server: the issuer and the CI-token predicate. */
+/** State the OAuth handlers need from the server: the issuer, CI-token predicate, and optional env. */
 export interface OAuthHttpContext {
   oauth: OAuthIssuer;
   isCiToken: (token: string) => boolean;
+  env?: NodeJS.ProcessEnv;
 }
 
 export function handleAuthorize(
@@ -39,8 +40,8 @@ export function handleAuthorize(
   // Stub-grade consent: auto-approve for callers holding the CI bearer token, or when
   // DOCSX_OAUTH_AUTO_APPROVE=1. There is no interactive consent page.
   const token = bearerToken(req);
-  const approved =
-    (token !== null && isCiToken(token)) || process.env.DOCSX_OAUTH_AUTO_APPROVE === "1";
+  const env = ctx.env ?? process.env;
+  const approved = (token !== null && isCiToken(token)) || env.DOCSX_OAUTH_AUTO_APPROVE === "1";
   if (!approved) {
     return sendJson(res, 403, {
       error: "consent_required",
@@ -53,7 +54,13 @@ export function handleAuthorize(
   location.searchParams.set("code", code);
   const state = q.get("state");
   if (state !== null) location.searchParams.set("state", state);
-  res.writeHead(302, { location: location.toString() }).end();
+  res
+    .writeHead(302, {
+      location: location.toString(),
+      "cache-control": "no-store",
+      pragma: "no-cache",
+    })
+    .end();
 }
 
 export async function handleToken(
@@ -81,12 +88,16 @@ export async function handleToken(
           verifier,
           ...(redirectUri !== null ? { redirectUri } : {}),
         }),
+        { "cache-control": "no-store", pragma: "no-cache" },
       );
     }
     if (grantType === "refresh_token") {
       const refreshToken = form.get("refresh_token");
       if (!refreshToken) throw new OAuthError("invalid_request", "refresh_token is required");
-      return sendJson(res, 200, oauth.refresh(refreshToken));
+      return sendJson(res, 200, oauth.refresh(refreshToken), {
+        "cache-control": "no-store",
+        pragma: "no-cache",
+      });
     }
     throw new OAuthError(
       "unsupported_grant_type",

@@ -187,7 +187,10 @@ export async function deriveFlowOrder(workspaceDir: string, flows: string[]): Pr
 
 /** Double-quoted YAML scalar (frontmatter values). */
 const yamlQuote = (s: string) =>
-  `"${s.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, " ")}"`;
+  `"${s
+    .replace(/[\p{Cc}\u2028\u2029]+/gu, " ")
+    .replace(/\\/g, "\\\\")
+    .replace(/"/g, '\\"')}"`;
 
 /** Backslash-escape the characters MDX would otherwise parse as JSX, expressions, emphasis, links or entities. */
 const escapeMdxText = (s: string) => s.replace(/([\\<>{}`*_[\]&~])/g, "\\$1");
@@ -384,7 +387,7 @@ async function resolveLogo(
   const real = path.isAbsolute(fromStyle) ? null : await fs.realpath(resolved).catch(() => null);
   if (real !== null && (await fs.stat(real)).isFile()) {
     const rel = path.relative(await fs.realpath(workspaceDir), real);
-    if (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)) return resolved;
+    if (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)) return real;
   }
   warnings.push(
     `style.json visual.logo ${JSON.stringify(fromStyle)} ignored: it must name a file inside the workspace, so the site has no logo`,

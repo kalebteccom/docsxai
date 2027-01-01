@@ -4,7 +4,7 @@
 // login: so the catalogue entry composes `ui-form` (set `options.totp` there). The primitives
 // are exported for that hook, for fixture servers, and for future CLI/MCP surfacing.
 
-import { createHmac } from "node:crypto";
+import { createHmac, timingSafeEqual } from "node:crypto";
 import {
   AuthStrategyConfigError,
   type AuthContext,
@@ -135,7 +135,15 @@ export function verifyTotp(
   secret: string | Uint8Array,
   opts: TotpOptions & { window?: number } = {},
 ): boolean {
-  return totpCodesAround(secret, opts).includes(code);
+  const provided = Buffer.from(code, "utf8");
+  let matched = false;
+  for (const candidate of totpCodesAround(secret, opts)) {
+    const expected = Buffer.from(candidate, "utf8");
+    if (provided.length === expected.length && timingSafeEqual(provided, expected)) {
+      matched = true;
+    }
+  }
+  return matched;
 }
 
 /**

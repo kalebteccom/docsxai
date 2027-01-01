@@ -35,9 +35,48 @@ const ALLOWED_HOSTS = new Set(["registry.npmjs.org"]);
 
 // npm package name regex (per https://github.com/npm/validate-npm-package-name).
 const VALID_PACKAGE_NAME = /^(?:@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/;
+const VALID_SHA512 = /^sha512-[A-Za-z0-9+/]{86}==$/;
 
-function main() {
-  const text = readFileSync(LOCKFILE_PATH, "utf8");
+function validateTarballUrl(rawUrl, lineNumber, errors) {
+  const url = rawUrl.replace(/^['"]|['"]$/g, "");
+  if (!url.startsWith("https://")) {
+    errors.push(`line ${lineNumber}: tarball must use https://, got "${url}"`);
+    return;
+  }
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== "https:") {
+      errors.push(`line ${lineNumber}: tarball must use https:, got "${parsed.protocol}"`);
+      return;
+    }
+    if (parsed.username || parsed.password) {
+      errors.push(`line ${lineNumber}: tarball URL must not contain credentials`);
+      return;
+    }
+    const host = parsed.hostname;
+    if (!ALLOWED_HOSTS.has(host)) {
+      errors.push(
+        `line ${lineNumber}: tarball host "${host}" not in allowed-hosts (allowed: ${[...ALLOWED_HOSTS].join(", ")})`,
+      );
+    }
+  } catch {
+    errors.push(`line ${lineNumber}: malformed tarball URL "${url}"`);
+  }
+}
+
+function validateIntegrity(rawIntegrity, lineNumber, packageKey, errors) {
+  const integrity = rawIntegrity.replace(/^['"]|['"]$/g, "");
+  if (!VALID_SHA512.test(integrity)) {
+    const prefix = integrity.startsWith("sha512-")
+      ? "malformed sha512"
+      : `${integrity.split("-")[0]}-…`;
+    errors.push(
+      `line ${lineNumber}: integrity must be a valid sha512 hash, got "${prefix}" for ${packageKey ?? "(unknown)"}`,
+    );
+  }
+}
+
+export function lintLockfile(text) {
   const lines = text.split("\n");
   const errors = [];
 
@@ -80,41 +119,36 @@ function main() {
       const integrityMatch = trimmed.match(/integrity:\s*([^,}\s]+)/);
       if (integrityMatch) {
         integrityCount++;
-        if (!integrityMatch[1].startsWith("sha512-")) {
-          errors.push(
-            `line ${i + 1}: integrity must be sha512, got "${integrityMatch[1].split("-")[0]}-…" for ${currentPackageKey ?? "(unknown)"}`,
-          );
-        }
+        validateIntegrity(integrityMatch[1], i + 1, currentPackageKey, errors);
       } else {
         // tarball-only resolutions are valid only if they explicitly use a
         // sibling `integrity:` line on the next line (not common in pnpm v9
         // format, but tolerated).
         const next = lines[i + 1]?.trim() ?? "";
-        if (!next.startsWith("integrity:")) {
+        const siblingIntegrity = next.match(/^integrity:\s*([^,}\s]+)/);
+        if (!siblingIntegrity) {
           errors.push(
             `line ${i + 1}: resolution has no integrity hash for ${currentPackageKey ?? "(unknown)"}`,
           );
         } else {
           integrityCount++;
+          validateIntegrity(siblingIntegrity[1], i + 2, currentPackageKey, errors);
         }
       }
 
       const tarballMatch = trimmed.match(/tarball:\s*([^,}\s]+)/);
       if (tarballMatch) {
-        const url = tarballMatch[1];
-        if (!url.startsWith("https://")) {
-          errors.push(`line ${i + 1}: tarball must use https://, got "${url}"`);
-        } else {
-          try {
-            const host = new URL(url).hostname;
-            if (!ALLOWED_HOSTS.has(host)) {
-              errors.push(
-                `line ${i + 1}: tarball host "${host}" not in allowed-hosts (allowed: ${[...ALLOWED_HOSTS].join(", ")})`,
-              );
-            }
-          } catch {
-            errors.push(`line ${i + 1}: malformed tarball URL "${url}"`);
-          }
+        validateTarballUrl(tarballMatch[1], i + 1, errors);
+      } else {
+        // Check sibling `tarball:` lines indented under this `resolution:` block.
+        const resIndent = line.search(/\S/);
+        for (let j = i + 1; j < lines.length; j++) {
+          const sib = lines[j];
+          const sibTrimmed = sib.trim();
+          if (!sibTrimmed || sibTrimmed.startsWith("#")) continue;
+          if (sib.search(/\S/) <= resIndent) break;
+          const sibTarball = sibTrimmed.match(/^tarball:\s*([^,}\s]+)/);
+          if (sibTarball) validateTarballUrl(sibTarball[1], j + 1, errors);
         }
       }
     }
@@ -123,6 +157,14 @@ function main() {
   if (resolutionCount === 0) {
     errors.push("no `resolution:` entries found. pnpm-lock.yaml may be empty or malformed");
   }
+
+  return { errors, resolutionCount, integrityCount };
+}
+
+function main() {
+  const { errors, resolutionCount, integrityCount } = lintLockfile(
+    readFileSync(LOCKFILE_PATH, "utf8"),
+  );
 
   if (errors.length > 0) {
     console.error(`lockfile-lint failed (${errors.length} issue(s)):`);
@@ -135,4 +177,6 @@ function main() {
   );
 }
 
-main();
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main();
+}

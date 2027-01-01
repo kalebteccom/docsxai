@@ -15,7 +15,6 @@
 // `secretsEnv.token` and are masked in every error and log line.
 
 import { createHash } from "node:crypto";
-import { promises as fs } from "node:fs";
 import {
   type AdfDocument,
   type AdfProjection,
@@ -23,7 +22,6 @@ import {
   type PublisherContext,
   type PublisherPlugin,
   type PublishResult,
-  resolveWorkspacePath,
   resolveWorkspacePathReal,
 } from "@docsxai/engine";
 import { adfToHtml, imageAlts, quoted, safeName, singleLine } from "./adf-html.js";
@@ -47,6 +45,8 @@ import { readRegularFile } from "./read-file.js";
 /** Options of the publisher itself, not of a publish call. */
 export type GuruPublisherOptions = GuruUrlOptions & GuruClientOptions;
 
+const MAX_PROJECTION_BYTES = 32 * 1024 * 1024;
+
 function sha256Hex(input: string | Uint8Array): string {
   return createHash("sha256").update(input).digest("hex");
 }
@@ -58,12 +58,18 @@ function isProjection(value: unknown): value is AdfProjection {
 
 async function loadProjection(ctx: PublisherContext): Promise<AdfProjection> {
   if (isProjection(ctx.projection)) return ctx.projection;
-  const p = resolveWorkspacePath(ctx.workspaceDir, ".export", "adf", "projection.json");
-  const text = await fs.readFile(p, "utf8").catch(() => {
-    throw new Error(
-      `guru: no ADF projection, pass one in ctx.projection or run \`docsxai export adf\` first (looked at ${p})`,
-    );
-  });
+  const p = await resolveWorkspacePathReal(ctx.workspaceDir, ".export", "adf", "projection.json");
+  let text: string;
+  try {
+    text = (await readRegularFile(p, MAX_PROJECTION_BYTES)).toString("utf8");
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") {
+      throw new Error(
+        `guru: no ADF projection, pass one in ctx.projection or run \`docsxai export adf\` first (looked at ${p})`,
+      );
+    }
+    throw e;
+  }
   const parsed = JSON.parse(text) as unknown;
   if (!isProjection(parsed)) throw new Error(`guru: ${p} is not an ADF projection`);
   return parsed;
@@ -182,8 +188,12 @@ async function readImages(workspaceDir: string, doc: AdfDocument): Promise<Image
 export function createGuruPublisher(options: GuruPublisherOptions = {}): PublisherPlugin {
   return {
     async publish(ctx: PublisherContext): Promise<PublishResult> {
-      const tokenVar = ctx.secretsEnv["token"] ?? "GURU_USER_TOKEN";
-      const emailVar = ctx.secretsEnv["email"] ?? "GURU_USER_EMAIL";
+      const tokenVar = Object.hasOwn(ctx.secretsEnv, "token")
+        ? ctx.secretsEnv["token"]!
+        : "GURU_USER_TOKEN";
+      const emailVar = Object.hasOwn(ctx.secretsEnv, "email")
+        ? ctx.secretsEnv["email"]!
+        : "GURU_USER_EMAIL";
       const token = process.env[tokenVar];
       const email = process.env[emailVar];
       if (!token) throw new Error(`guru: missing user token, set ${tokenVar}`);

@@ -52,8 +52,8 @@ export function assertTokenStrength(token: string): void {
 }
 
 /** True when group or other can read, write or execute the file. Always false on Windows. */
-function isGroupOrOtherAccessible(mode: number): boolean {
-  return process.platform !== "win32" && (mode & 0o077) !== 0;
+function isGroupOrOtherAccessible(mode: number, platform: NodeJS.Platform): boolean {
+  return platform !== "win32" && (mode & 0o077) !== 0;
 }
 
 /**
@@ -75,14 +75,15 @@ export function resolveToken(opts: ResolveTokenOptions): string {
     } catch {
       throw unreadable;
     }
-    if ((opts.platform ?? process.platform) === "win32") {
+    const platform = opts.platform ?? process.platform;
+    if (platform === "win32") {
       const warn = opts.warn ?? ((m: string) => process.stderr.write(m));
       warn(
         "docsxai-mcp: the token file's permissions cannot be checked on Windows; " +
           "keep it readable only by the account that runs the server\n",
       );
     }
-    if (isGroupOrOtherAccessible(mode)) {
+    if (isGroupOrOtherAccessible(mode, platform)) {
       throw new TokenError(
         `the token file at ${opts.tokenFile} is readable by group or other; run chmod 600 on it`,
       );

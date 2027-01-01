@@ -8,6 +8,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { chromium } from "playwright-core";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { storageStateFileName } from "../src/auth.js";
 import { main } from "../src/cli.js";
 import {
   buildDoctorChecks,
@@ -233,6 +234,38 @@ describe("checkAuth", () => {
     const checks = await checkAuth(tmp, NOW);
     expect(checks[1]!.ok).toBe(false);
     expect(checks[1]!.detail).toMatch(/corrupt/);
+  });
+
+  it("resolves reserved role names with storageStateFileName instead of backend-token.json", async () => {
+    await fs.mkdir(path.join(tmp, "auth"), { recursive: true });
+    await fs.writeFile(
+      path.join(tmp, "auth", "strategy.yaml"),
+      `schema: docsxai/auth-strategy@1
+default_role: backend-token
+roles:
+  backend-token:
+    strategy: manual-capture
+    options: { capture_trigger: console }
+    cache: { enabled: true, store: local, ttl: 1h }
+`,
+      "utf8",
+    );
+    await fs.mkdir(path.join(tmp, ".auth"), { recursive: true });
+    await fs.writeFile(path.join(tmp, ".auth", "backend-token.json"), "{}", "utf8");
+    await fs.writeFile(
+      path.join(tmp, ".auth", storageStateFileName("backend-token")),
+      JSON.stringify({
+        storageState: { cookies: [], origins: [] },
+        writtenAt: NOW,
+        expiresAt: NOW + 3_600_000,
+      }),
+      "utf8",
+    );
+    const checks = await checkAuth(tmp, NOW);
+    expect(checks[1]!.ok).toBe(true);
+    expect(checks[1]!.detail).toMatch(
+      /cached session for role "backend-token" valid until 2026-06-12T13:00:00\.000Z/,
+    );
   });
 
   it("passes on a fresh cached session", async () => {

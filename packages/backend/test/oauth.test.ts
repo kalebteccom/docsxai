@@ -87,6 +87,26 @@ describe("authorize endpoint", () => {
     expect(res.status).toBe(302);
   });
 
+  it("reads DOCSX_OAUTH_AUTO_APPROVE from injected env instead of mutating process.env", async () => {
+    const injected = createBackendStub({
+      token: TOKEN,
+      env: { DOCSX_OAUTH_AUTO_APPROVE: "1" },
+    });
+    const injectedBase = await injected.listen(0);
+    try {
+      const { challenge } = pkcePair();
+      const u = new URL(`${injectedBase}/v1/oauth/authorize`);
+      u.searchParams.set("client_id", "docsxai-cli");
+      u.searchParams.set("code_challenge", challenge);
+      u.searchParams.set("code_challenge_method", "S256");
+      u.searchParams.set("redirect_uri", "http://127.0.0.1:39999/callback");
+      const res = await fetch(u.toString(), { redirect: "manual" });
+      expect(res.status).toBe(302);
+    } finally {
+      await injected.close();
+    }
+  });
+
   it("403s without approval (no bearer, no auto-approve)", async () => {
     const { challenge } = pkcePair();
     const res = await authorize(challenge);
@@ -125,14 +145,34 @@ describe("authorize endpoint", () => {
 
   it("400s non-loopback redirect URIs", async () => {
     const { challenge } = pkcePair();
+    const credentialedLoopback = new URL("http://127.0.0.1:39999/callback");
+    credentialedLoopback.username = "user";
+    credentialedLoopback.password = "pass";
     for (const redirect_uri of [
       "https://evil.example/callback",
       "http://evil.example/callback",
+      credentialedLoopback.href,
       "not-a-url",
     ]) {
       const res = await authorize(challenge, { bearer: TOKEN, overrides: { redirect_uri } });
       expect(res.status).toBe(400);
     }
+  });
+
+  it("sets cache-control: no-store on authorize redirects and token responses", async () => {
+    const { challenge, verifier } = pkcePair();
+    const authRes = await authorize(challenge, { bearer: TOKEN });
+    expect(authRes.status).toBe(302);
+    expect(authRes.headers.get("cache-control")).toBe("no-store");
+    const { code } = codeFromLocation(authRes);
+    const tokRes = await exchange({
+      grant_type: "authorization_code",
+      code,
+      code_verifier: verifier,
+    });
+    expect(tokRes.status).toBe(200);
+    expect(tokRes.headers.get("cache-control")).toBe("no-store");
+    expect(tokRes.headers.get("x-content-type-options")).toBe("nosniff");
   });
 });
 
@@ -315,6 +355,17 @@ describe("OAuthIssuer clock-driven expiry", () => {
     const tokens = issue(issuer);
     now += DAY + 1;
     expect(() => issuer.refresh(tokens.refresh_token)).toThrow(/expired/);
+  });
+
+  it("rejects a wrong-length PKCE challenge with OAuthError (not RangeError)", () => {
+    const issuer = new OAuthIssuer();
+    const code = issuer.issueCode({
+      challenge: "short",
+      redirectUri: "http://127.0.0.1:1/cb",
+    });
+    expect(() => issuer.exchangeCode({ code, verifier: "a-valid-length-verifier" })).toThrow(
+      OAuthError,
+    );
   });
 
   it("reads DOCSX_OAUTH_REFRESH_TTL_DAYS and refuses a bad value", () => {

@@ -4,6 +4,7 @@
 // (frozen clock, locale, timezone, viewport, …) is passed into the Playwright session.
 
 import { promises as fs } from "node:fs";
+import * as path from "node:path";
 import {
   describeBrowserLaunch,
   describeFsProblem,
@@ -16,10 +17,12 @@ import {
   resolveWorkspacePath,
   resolveWorkspacePathReal,
   runFlow,
+  WorkspacePathEscapeError,
   type FlowFile,
   type StorageState,
 } from "@docsxai/engine";
 import { z } from "zod";
+import { writeFileAtomic } from "../atomic-write.js";
 import {
   defineTool,
   fail,
@@ -47,7 +50,18 @@ interface PerFlowResult {
 }
 
 async function loadAuthStorageState(workspace: string): Promise<StorageState | undefined> {
-  const descriptorPath = resolveWorkspacePath(workspace, "auth", "strategy.yaml");
+  let descriptorPath: string;
+  try {
+    descriptorPath = await resolveWorkspacePathReal(workspace, "auth", "strategy.yaml");
+  } catch (e) {
+    if (e instanceof WorkspacePathEscapeError) {
+      throw new ToolInputError(
+        "auth/strategy.yaml escapes the workspace root",
+        "keep auth/strategy.yaml inside the workspace directory",
+      );
+    }
+    throw e;
+  }
   let text: string;
   try {
     text = await fs.readFile(descriptorPath, "utf8");
@@ -168,7 +182,7 @@ export const runFlowsTool = defineTool({
     const flowPaths = await listFlowFiles(ws);
     const flows: FlowFile[] = [];
     for (const fp of flowPaths) {
-      const name = fp.replace(/^.*\/([^/]+)\.flow\.yaml$/, "$1");
+      const name = path.basename(fp, ".flow.yaml");
       const flow = await loadMergedFlow(ws, name);
       if (!args.flow || flow.name === args.flow) flows.push(flow);
     }
@@ -262,19 +276,26 @@ export const runFlowsTool = defineTool({
             const existing = JSON.parse(
               await fs.readFile(annotationsPath, "utf8"),
             ) as typeof result.annotations;
-            const newStepIds = new Set(result.annotations.annotations.map((a) => a.step));
-            toWrite = {
-              ...result.annotations,
-              annotations: [
-                ...existing.annotations.filter((a) => !newStepIds.has(a.step)),
-                ...result.annotations.annotations,
-              ],
-            };
+            // Boxes are in screenshot pixels: earlier steps captured at another scale would be mislabelled.
+            const scaleOf = (f: { device_scale_factor?: number }) => f.device_scale_factor ?? 1;
+            if (
+              Array.isArray(existing?.annotations) &&
+              scaleOf(existing) === scaleOf(result.annotations)
+            ) {
+              const newStepIds = new Set(result.annotations.annotations.map((a) => a.step));
+              toWrite = {
+                ...result.annotations,
+                annotations: [
+                  ...existing.annotations.filter((a) => !newStepIds.has(a.step)),
+                  ...result.annotations.annotations,
+                ],
+              };
+            }
           } catch {
             // No existing file, write what we have.
           }
         }
-        await fs.writeFile(annotationsPath, JSON.stringify(toWrite, null, 2) + "\n", "utf8");
+        await writeFileAtomic(annotationsPath, JSON.stringify(toWrite, null, 2) + "\n", "utf8");
         return {
           flow: flow.name,
           ok: true,

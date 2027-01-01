@@ -44,7 +44,7 @@
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { readFile, stat } from "node:fs/promises";
-import { extname, join, resolve } from "node:path";
+import { extname, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 
@@ -258,11 +258,19 @@ async function isFile(p) {
 /** A static server for a built directory on 127.0.0.1, a random port. */
 export async function serve(dir) {
   const root = resolve(dir);
+  const rootPrefix = root.endsWith(sep) ? root : root + sep;
   const server = createServer(async (req, res) => {
-    const clean = decodeURIComponent((req.url ?? "/").split("?")[0]);
-    const rel = clean.endsWith("/") ? `${clean}index.html` : clean;
-    const file = join(root, rel);
-    if (file.startsWith(root) && (await isFile(file))) {
+    let clean;
+    try {
+      clean = decodeURIComponent((req.url ?? "/").split("?")[0]);
+    } catch {
+      res.writeHead(400, { "content-type": "text/plain" });
+      res.end("bad request");
+      return;
+    }
+    const rel = (clean.endsWith("/") ? `${clean}index.html` : clean).replace(/^[/\\]+/, "");
+    const file = resolve(root, rel);
+    if (file.startsWith(rootPrefix) && (await isFile(file))) {
       res.writeHead(200, { "content-type": TYPES[extname(file)] ?? "application/octet-stream" });
       res.end(await readFile(file));
       return;
