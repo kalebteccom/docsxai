@@ -5,7 +5,38 @@
 // attributes Playwright's `storageState` needs and replays matching cookies on each hop.
 
 import { redactUrl } from "../cli-messages.js";
+import {
+  BLOCKED_REASON,
+  type EgressGuardOptions,
+  requestProblem,
+  resolveEgressGuard,
+} from "../egress-guard.js";
 import { AuthStrategyConfigError, type StorageState, type StorageStateCookie } from "./types.js";
+
+const DEFAULT_FETCH_TIMEOUT_MS = 30_000;
+const DEFAULT_MAX_BODY_BYTES = 2 * 1024 * 1024;
+
+async function readBoundedText(response: Response, maxBytes: number): Promise<string> {
+  if (!response.body) return "";
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        throw new AuthStrategyConfigError(`response body exceeded ${maxBytes} bytes`);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks, total).toString("utf8");
+}
 
 function isLoopback(hostname: string): boolean {
   return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "::1";
@@ -202,12 +233,19 @@ export async function fetchCollectingCookies(
     jar?: CookieJar;
     fetchImpl?: typeof fetch;
     now?: () => number;
+    timeoutMs?: number;
+    maxBodyBytes?: number;
+    egressGuard?: EgressGuardOptions;
+    env?: NodeJS.ProcessEnv;
   } = {},
 ): Promise<CollectingFetchResult> {
   const maxRedirects = opts.maxRedirects ?? 5;
   const jar = opts.jar ?? new CookieJar();
   const fetchImpl = opts.fetchImpl ?? fetch;
   const now = opts.now ?? Date.now;
+  const timeoutMs = opts.timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
+  const maxBodyBytes = opts.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
+  const guard = resolveEgressGuard(opts.egressGuard, opts.env);
 
   let current = new URL(url);
   let method = (init.method ?? "GET").toUpperCase();
@@ -215,21 +253,34 @@ export async function fetchCollectingCookies(
   let headers: Record<string, string> = { ...(init.headers ?? {}) };
 
   for (let hops = 0; ; hops++) {
+    if (guard) {
+      const problem = await requestProblem(current.href, guard);
+      if (problem !== null) {
+        throw new AuthStrategyConfigError(`request blocked (${BLOCKED_REASON})`);
+      }
+    }
     const cookieHeader = jar.cookieHeaderFor(current, now());
     const response = await fetchImpl(current, {
       method,
       headers: { ...headers, ...(cookieHeader ? { cookie: cookieHeader } : {}) },
       ...(body !== undefined ? { body } : {}),
       redirect: "manual",
+      signal: AbortSignal.timeout(timeoutMs),
     });
     jar.addFromHeaders(response.headers.getSetCookie(), current, now());
 
     const location = response.headers.get("location");
     const isRedirect = response.status >= 300 && response.status < 400 && location !== null;
     if (!isRedirect) {
-      return { jar, status: response.status, url: current.href, body: await response.text(), hops };
+      return {
+        jar,
+        status: response.status,
+        url: current.href,
+        body: await readBoundedText(response, maxBodyBytes),
+        hops,
+      };
     }
-    await response.body?.cancel();
+    await response.body?.cancel().catch(() => undefined);
     if (hops >= maxRedirects) {
       throw new AuthStrategyConfigError(
         `redirect chain from ${redactUrl(new URL(url).href)} exceeded ${maxRedirects} hops (stuck at ${redactUrl(current.href)})`,
@@ -242,6 +293,11 @@ export async function fetchCollectingCookies(
       );
     }
     const crossOrigin = next.origin !== current.origin;
+    if (crossOrigin && body !== undefined && (response.status === 307 || response.status === 308)) {
+      throw new AuthStrategyConfigError(
+        `refusing ${response.status} cross-origin redirect from ${current.origin} to ${next.origin} with a request body`,
+      );
+    }
     current = next;
     if (crossOrigin) {
       headers = Object.fromEntries(

@@ -15,7 +15,37 @@ import {
   type RunRecord,
   type Workspace,
 } from "./backend-client-contracts.js";
+import { BLOB_TIMEOUT_MS, readJsonBody, requestLimits } from "./backend-client-fetch.js";
 import { resolveBackendToken } from "./backend-client-token.js";
+
+const MAX_ERROR_BODY_BYTES = 16 * 1024;
+
+async function readBoundedText(res: Response, maxBytes: number): Promise<string> {
+  if (!res.body) return "";
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const room = maxBytes - total;
+      if (value.byteLength >= room) {
+        chunks.push(value.subarray(0, room));
+        total += room;
+        await reader.cancel().catch(() => undefined);
+        break;
+      }
+      chunks.push(value);
+      total += value.byteLength;
+    }
+  } catch {
+    /* ignore partial body read errors */
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks, total).toString("utf8");
+}
 
 export class BackendClient {
   private readonly baseUrl: string;
@@ -49,9 +79,10 @@ export class BackendClient {
       method,
       headers: this.headers(),
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      ...requestLimits(),
     });
     if (!res.ok) {
-      const text = await res.text().catch(() => "");
+      const text = await readBoundedText(res, MAX_ERROR_BODY_BYTES);
       let parsed: unknown = text;
       try {
         parsed = JSON.parse(text);
@@ -65,15 +96,19 @@ export class BackendClient {
       );
     }
     if (res.status === 204) return undefined as T;
-    return (await res.json()) as T;
+    return readJsonBody<T>(`${method} ${path}`, res);
   }
 
-  health(): Promise<{ ok: boolean }> {
+  async health(): Promise<{ ok: boolean }> {
     // /v1/health is the only no-auth endpoint; bypass the bearer here in case caller's token is bad.
-    return this.doFetch(`${this.baseUrl}/v1/health`).then((r) => {
-      if (!r.ok) throw new BackendClientError(`health → ${r.status}`);
-      return r.json() as Promise<{ ok: boolean }>;
+    const r = await this.doFetch(`${this.baseUrl}/v1/health`, {
+      ...requestLimits(),
     });
+    if (!r.ok) {
+      await r.body?.cancel().catch(() => undefined);
+      throw new BackendClientError(`health → ${r.status}`, r.status);
+    }
+    return readJsonBody<{ ok: boolean }>("health", r);
   }
 
   // --- workspaces ---
@@ -184,17 +219,20 @@ export class BackendClient {
       method: "POST",
       headers: this.headers({ "content-type": "application/octet-stream" }),
       body: data,
+      ...requestLimits(BLOB_TIMEOUT_MS),
     });
     if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined);
       throw new BackendClientError(`POST /v1/blobs → ${res.status}`, res.status);
     }
-    return (await res.json()) as BlobRef;
+    return readJsonBody<BlobRef>("POST /v1/blobs", res);
   }
   /** HEAD-probe a blob, true when the backend already has these bytes. */
   async hasBlob(sha256: string): Promise<boolean> {
     const res = await this.doFetch(`${this.baseUrl}/v1/blobs/${encodeURIComponent(sha256)}`, {
       method: "HEAD",
       headers: this.headers(),
+      ...requestLimits(),
     });
     if (res.status === 404) return false;
     if (!res.ok)
@@ -204,9 +242,12 @@ export class BackendClient {
   async getBlob(sha256: string): Promise<Uint8Array> {
     const res = await this.doFetch(`${this.baseUrl}/v1/blobs/${encodeURIComponent(sha256)}`, {
       headers: this.headers(),
+      ...requestLimits(BLOB_TIMEOUT_MS),
     });
-    if (!res.ok)
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined);
       throw new BackendClientError(`GET /v1/blobs/${sha256} → ${res.status}`, res.status);
+    }
     return new Uint8Array(await res.arrayBuffer());
   }
 }

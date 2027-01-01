@@ -5,7 +5,7 @@ import { promises as fs } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { writeFileAtomic } from "../src/atomic-write.js";
+import { writeFileAtomic, writeOwnerOnlyFile } from "../src/atomic-write.js";
 import { writeDocPack } from "../src/doc-pack-io.js";
 
 let dir = "";
@@ -88,4 +88,38 @@ describe("writeDocPack", () => {
     vi.restoreAllMocks();
     expect(await fs.readFile(abs, "utf8")).toBe('{"old":true}\n');
   });
+});
+
+describe("writeOwnerOnlyFile", () => {
+  const modeOf = async (file: string) => (await fs.stat(file)).mode & 0o777;
+
+  it.skipIf(process.platform === "win32")("replaces a wider file with a 0600 one", async () => {
+    const target = path.join(dir, "secret.json");
+    await fs.writeFile(target, "old", { mode: 0o644 });
+    await writeOwnerOnlyFile(target, "new");
+    expect(await fs.readFile(target, "utf8")).toBe("new");
+    expect(await modeOf(target)).toBe(0o600);
+    expect(await fs.readdir(dir)).toEqual([".docsxai.json", "secret.json"]);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "narrows the old file before writing it in place when the rename is refused",
+    async () => {
+      const target = path.join(dir, "secret.json");
+      await fs.writeFile(target, "old", { mode: 0o644 });
+      vi.spyOn(fs, "rename").mockRejectedValue(
+        Object.assign(new Error("refused"), { code: "EPERM" }),
+      );
+      const real = fs.writeFile.bind(fs);
+      const modes: number[] = [];
+      vi.spyOn(fs, "writeFile").mockImplementation(async (file, data, options) => {
+        if (file === target) modes.push(await modeOf(target));
+        await real(file, data, options);
+      });
+      await writeOwnerOnlyFile(target, "new");
+      expect(modes).toEqual([0o600]);
+      expect(await fs.readFile(target, "utf8")).toBe("new");
+      expect(await fs.readdir(dir)).toEqual([".docsxai.json", "secret.json"]);
+    },
+  );
 });

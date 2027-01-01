@@ -347,9 +347,13 @@ export function createSharePointPublisher(
 ): PublisherPlugin {
   return {
     async publish(ctx: PublisherContext): Promise<PublishResult> {
-      const tokenVar = Object.hasOwn(ctx.secretsEnv, "token")
-        ? ctx.secretsEnv["token"]!
-        : "SHAREPOINT_TOKEN";
+      const rawTokenVar = Object.hasOwn(ctx.secretsEnv, "token")
+        ? ctx.secretsEnv["token"]
+        : undefined;
+      const tokenVar =
+        typeof rawTokenVar === "string" && rawTokenVar.length > 0
+          ? rawTokenVar
+          : "SHAREPOINT_TOKEN";
       const token = process.env[tokenVar];
       if (!token) throw new Error(`sharepoint: missing bearer token, set ${tokenVar}`);
 

@@ -28,12 +28,20 @@ const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
 export const API_TIMEOUT_MS = 30_000;
 /** Longest an attachment upload may take. */
 export const UPLOAD_TIMEOUT_MS = 120_000;
+/** Retries of a request Guru answered with 429. */
+export const MAX_RETRIES = 5;
+/** Longest a single wait before a retry, whatever `Retry-After` says. */
+export const MAX_RETRY_WAIT_MS = 30_000;
 
 export interface GuruClientOptions {
   /** Timeout of an API call, in ms. Default {@link API_TIMEOUT_MS}. Set by tests; config cannot reach it. */
   apiTimeoutMs?: number;
   /** Timeout of an attachment upload, in ms. Default {@link UPLOAD_TIMEOUT_MS}. */
   uploadTimeoutMs?: number;
+  /** Cap of one retry wait after a 429, in ms. Default {@link MAX_RETRY_WAIT_MS}. */
+  maxRetryWaitMs?: number;
+  /** Replaces the timer behind a retry wait. */
+  sleep?: (ms: number) => Promise<void>;
 }
 
 export interface GuruUrlOptions {
@@ -115,6 +123,7 @@ export async function readBoundedText(
 ): Promise<string> {
   const declared = Number(res.headers.get("content-length"));
   if (!truncate && Number.isFinite(declared) && declared > maxBytes) {
+    await res.body?.cancel().catch(() => undefined);
     throw new Error(`guru: response body is over ${maxBytes} bytes`);
   }
   if (!res.body) return "";
@@ -201,6 +210,8 @@ export class GuruClient {
   private readonly authHeader: string;
   private readonly apiTimeoutMs: number;
   private readonly uploadTimeoutMs: number;
+  private readonly maxRetryWaitMs: number;
+  private readonly sleep: (ms: number) => Promise<void>;
 
   constructor(
     baseUrl: string,
@@ -213,7 +224,16 @@ export class GuruClient {
     this.baseUrl = assertGuruBaseUrl(baseUrl, options);
     this.apiTimeoutMs = options.apiTimeoutMs ?? API_TIMEOUT_MS;
     this.uploadTimeoutMs = options.uploadTimeoutMs ?? UPLOAD_TIMEOUT_MS;
+    this.maxRetryWaitMs = options.maxRetryWaitMs ?? MAX_RETRY_WAIT_MS;
+    this.sleep = options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
     this.authHeader = `Basic ${Buffer.from(`${email}:${token}`).toString("base64")}`;
+  }
+
+  /** Wait before retry `attempt` (0-based): `Retry-After` seconds, else 1 s doubling, capped. */
+  private retryWait(header: string | null, attempt: number): number {
+    const seconds = header === null || header.trim() === "" ? NaN : Number(header);
+    const ms = Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 : 1000 * 2 ** attempt;
+    return Math.min(ms, this.maxRetryWaitMs);
   }
 
   private async send(
@@ -223,22 +243,32 @@ export class GuruClient {
     body?: { data: string | FormData; contentType?: string },
     timeoutMs = this.apiTimeoutMs,
   ): Promise<Response> {
-    try {
-      return await fetch(url, {
-        method,
-        redirect: "error",
-        // Covers the response body too, so a server that stalls mid-body ends the call as well.
-        signal: AbortSignal.timeout(timeoutMs),
-        headers: {
-          authorization: this.authHeader,
-          accept: "application/json",
-          ...(body?.contentType ? { "content-type": body.contentType } : {}),
-        },
-        ...(body ? { body: body.data } : {}),
-      });
-    } catch (e) {
-      if (isTimeout(e)) throw new Error(`guru: ${method} ${label} timed out after ${timeoutMs} ms`);
-      throw new Error(this.mask(`guru: ${method} ${label} failed: ${(e as Error).message}`));
+    for (let attempt = 0; ; attempt++) {
+      let res: Response;
+      try {
+        res = await fetch(url, {
+          method,
+          redirect: "error",
+          // Covers the response body too, so a server that stalls mid-body ends the call as well.
+          signal: AbortSignal.timeout(timeoutMs),
+          headers: {
+            authorization: this.authHeader,
+            accept: "application/json",
+            ...(body?.contentType ? { "content-type": body.contentType } : {}),
+          },
+          ...(body ? { body: body.data } : {}),
+        });
+      } catch (e) {
+        if (isTimeout(e)) {
+          throw new Error(`guru: ${method} ${label} timed out after ${timeoutMs} ms`);
+        }
+        throw new Error(this.mask(`guru: ${method} ${label} failed: ${(e as Error).message}`));
+      }
+      if (res.status !== 429 || attempt >= MAX_RETRIES) return res;
+      // Guru rejected the request unprocessed, so repeating a write is safe.
+      const wait = this.retryWait(res.headers.get("retry-after"), attempt);
+      await res.body?.cancel().catch(() => undefined);
+      await this.sleep(wait);
     }
   }
 
@@ -260,8 +290,10 @@ export class GuruClient {
 
   private async fail(method: string, label: string, res: Response): Promise<never> {
     const text = await this.read(method, label, res, MAX_ERROR_BYTES, true);
+    // Mask before slicing so a token straddling character 500 is never half-shown.
     throw new Error(
-      this.mask(`guru: ${method} ${label} returned HTTP ${res.status}: ${text.slice(0, 500)}`),
+      this.mask(`guru: ${method} ${label} returned HTTP ${res.status}: `) +
+        this.mask(text).slice(0, 500),
     );
   }
 
@@ -279,7 +311,10 @@ export class GuruClient {
     try {
       const url = new URL(link, `${this.baseUrl}/`);
       const base = new URL(this.baseUrl);
-      return url.origin === base.origin && url.pathname.startsWith(`${GURU_PATH}/`)
+      return url.origin === base.origin &&
+        url.pathname.startsWith(`${GURU_PATH}/`) &&
+        !url.username &&
+        !url.password
         ? url.toString()
         : null;
     } catch {
@@ -290,21 +325,28 @@ export class GuruClient {
   /** Cards matching free text, across up to {@link MAX_SEARCH_PAGES} pages of 50. */
   async searchCards(term: string): Promise<GuruCard[]> {
     const label = "/search/query";
-    let url: string | null =
-      `${this.baseUrl}${label}?searchTerms=${encodeURIComponent(term)}&maxResults=50`;
+    let url = `${this.baseUrl}${label}?searchTerms=${encodeURIComponent(term)}&maxResults=50`;
+    const seen = new Set<string>([url]);
     const cards: GuruCard[] = [];
-    for (let page = 0; url !== null && page < MAX_SEARCH_PAGES; page++) {
+    for (let page = 0; page < MAX_SEARCH_PAGES; page++) {
       const res = await this.send("GET", url, label);
       if (!res.ok) return this.fail("GET", label, res);
       const body = await this.parse("GET", label, res);
       if (!Array.isArray(body)) throw new Error("guru: GET /search/query did not return a list");
       for (const item of body) cards.push(asCard(item, "GET /search/query"));
       const next = nextLink(res.headers.get("link"));
-      if (next === null) break;
-      url = this.sameApi(next);
-      if (url === null) throw new Error("guru: search returned a next page outside the Guru API");
+      if (next === null) return cards;
+      const resolved = this.sameApi(next);
+      if (resolved === null) {
+        throw new Error("guru: search returned a next page outside the Guru API");
+      }
+      if (seen.has(resolved)) {
+        throw new Error("guru: search returned a repeated next page URL");
+      }
+      seen.add(resolved);
+      url = resolved;
     }
-    return cards;
+    throw new Error(`guru: search exceeded ${MAX_SEARCH_PAGES} pages`);
   }
 
   /** A card with its content, or null when it does not exist. */
@@ -315,7 +357,10 @@ export class GuruClient {
       `${this.baseUrl}/cards/${encodeURIComponent(id)}/extended`,
       label,
     );
-    if (res.status === 404) return null;
+    if (res.status === 404) {
+      await res.body?.cancel().catch(() => undefined);
+      return null;
+    }
     if (!res.ok) return this.fail("GET", label, res);
     return asCard(await this.parse("GET", label, res), `GET ${label}`);
   }
@@ -345,8 +390,9 @@ export class GuruClient {
   /** Uploads one file and returns the Guru-hosted URL a card can embed. */
   async uploadAttachment(fileName: string, data: Uint8Array, contentType: string): Promise<string> {
     const label = "/attachments/upload";
+    const safeFileName = fileName.replace(/[\p{Cc}"/\\]+/gu, "_") || "attachment.png";
     const form = new FormData();
-    form.append("file", new Blob([data], { type: contentType }), fileName);
+    form.append("file", new Blob([data], { type: contentType }), safeFileName);
     const res = await this.send(
       "POST",
       `${this.baseUrl}${label}`,

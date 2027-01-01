@@ -11,6 +11,7 @@ import {
 } from "@docsxai/engine";
 import { z } from "zod";
 import { backendFailure } from "../backend-failure.js";
+import { assertBaseUrlAllowed } from "../http-egress.js";
 import { defineTool, fail, ok, requireWorkspace, WORKSPACE_ARG } from "../shared.js";
 
 /** The artifact slots a revision holds; any other name in a revision is not requested. */
@@ -31,7 +32,8 @@ export const pullPackTool = defineTool({
     "annotation, screenshot, style and locator files the revision contains, so push_pack first " +
     "if you have local edits you want to keep. Needs the workspace bound to a backend " +
     "(backend_url plus workspace and project ids in .docsxai.json; push_pack creates the ids) " +
-    "and a valid backend token. Returns { revision, kind, author, filesWritten }.",
+    "and a valid backend token. Returns { revision, kind, author, filesWritten } (plus " +
+    "skippedArtifacts when the revision lists unrecognized artifact names).",
   inputSchema: {
     workspace: WORKSPACE_ARG,
     rev: z.string().min(1).optional().describe("Revision id to pull (default: the head revision)"),
@@ -50,6 +52,7 @@ export const pullPackTool = defineTool({
           "existing project",
       );
     }
+    await assertBaseUrlAllowed(wsCfg.backend_url, ctx);
     try {
       const client = await createBackendClient({ baseUrl: wsCfg.backend_url, workspaceDir: ws });
       const rev = await client.getRevision(

@@ -100,6 +100,49 @@ export function requiredPaths(cwd, pkg) {
 }
 
 /**
+ * Collect concrete relative file paths referenced by `pkg.exports` (string or nested conditional
+ * objects such as `{ types, import, require, default }`). Wildcard patterns containing `*` are
+ * skipped because they do not name a single file.
+ * @param {unknown} exportsField
+ * @returns {string[]}
+ */
+export function exportPaths(exportsField) {
+  const out = [];
+  const visit = (value) => {
+    if (typeof value === "string") {
+      if (value.startsWith("./") && !value.includes("*")) out.push(stripDot(value));
+      return;
+    }
+    if (Array.isArray(value)) {
+      for (const item of value) visit(item);
+      return;
+    }
+    if (value && typeof value === "object") {
+      for (const [key, nested] of Object.entries(value)) {
+        if (key.includes("*")) continue;
+        visit(nested);
+      }
+    }
+  };
+  visit(exportsField);
+  return [...new Set(out)];
+}
+
+/**
+ * All tarball-relative paths the package at `cwd` must contain for publishing: `requiredPaths()`
+ * plus `pkg.types` and every concrete file target in `pkg.exports`.
+ * @param {string} cwd package directory
+ * @param {{ name?: string, main?: string, types?: string, exports?: unknown, bin?: string | Record<string, string> }} pkg parsed package.json
+ * @returns {string[]}
+ */
+export function requiredTarballPaths(cwd, pkg) {
+  const required = [...requiredPaths(cwd, pkg)];
+  if (typeof pkg.types === "string") required.push(stripDot(pkg.types));
+  required.push(...exportPaths(pkg.exports));
+  return [...new Set(required)];
+}
+
+/**
  * The required paths that the packed file list lacks.
  * @param {string[]} packed tarball-relative paths
  * @param {string[]} required

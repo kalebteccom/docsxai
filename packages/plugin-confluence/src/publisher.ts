@@ -364,12 +364,20 @@ export function createConfluencePublisher(
 ): PublisherPlugin {
   return {
     async publish(ctx: PublisherContext): Promise<PublishResult> {
-      const tokenVar = Object.hasOwn(ctx.secretsEnv, "token")
-        ? ctx.secretsEnv["token"]!
-        : "CONFLUENCE_TOKEN";
-      const emailVar = Object.hasOwn(ctx.secretsEnv, "email")
-        ? ctx.secretsEnv["email"]!
-        : "CONFLUENCE_EMAIL";
+      const rawTokenVar = Object.hasOwn(ctx.secretsEnv, "token")
+        ? ctx.secretsEnv["token"]
+        : undefined;
+      const tokenVar =
+        typeof rawTokenVar === "string" && rawTokenVar.length > 0
+          ? rawTokenVar
+          : "CONFLUENCE_TOKEN";
+      const rawEmailVar = Object.hasOwn(ctx.secretsEnv, "email")
+        ? ctx.secretsEnv["email"]
+        : undefined;
+      const emailVar =
+        typeof rawEmailVar === "string" && rawEmailVar.length > 0
+          ? rawEmailVar
+          : "CONFLUENCE_EMAIL";
       const token = process.env[tokenVar];
       const email = process.env[emailVar];
       if (!token) throw new Error(`confluence: missing API token: set ${tokenVar}`);
@@ -453,7 +461,7 @@ export function createConfluencePublisher(
           warnings,
         };
       } catch (e) {
-        const masked = singleLine(mask((e as Error).message));
+        const masked = singleLine(mask(e instanceof Error ? e.message : String(e)));
         const partial: PartialPublish = {
           pages: [...pages, ...(e instanceof ConfluencePublishError ? e.partial.pages : [])],
         };

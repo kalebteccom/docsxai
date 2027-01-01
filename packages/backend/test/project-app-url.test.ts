@@ -18,6 +18,13 @@ import type { WebhookJob } from "../src/webhook.js";
 const URL_A = "https://app.example.com/base";
 const URL_B = "http://localhost:3000";
 
+function urlWithCredentials(origin: string, username: string, password: string): string {
+  const u = new URL(origin);
+  u.username = username;
+  u.password = password;
+  return u.href.replace(/\/$/, "");
+}
+
 const dirs: string[] = [];
 afterAll(() => {
   for (const d of dirs) fs.rmSync(d, { recursive: true, force: true });
@@ -36,7 +43,7 @@ describe("appUrlProblem", () => {
     "ftp://example.com",
     "javascript:alert(1)",
     "file:///etc/passwd",
-    "https://user:secret@example.com",
+    urlWithCredentials("https://example.com", "user", "secret"),
     `https://example.com/${"a".repeat(2100)}`,
     42,
     null,
@@ -138,28 +145,31 @@ describe("project app_url over HTTP", () => {
     expect(await r.json()).not.toHaveProperty("app_url");
   });
 
-  it.each(["ftp://example.com", "not a url", "https://u:p@example.com", 5, ""])(
-    "refuses an invalid app_url %j with 400 and a message",
-    async (bad) => {
-      const create = await send("POST", `/v1/workspaces/${wsId}/projects`, {
-        name: "bad",
-        app_url: bad,
-      });
-      expect(create.status).toBe(400);
-      const body = (await create.json()) as { error: string; message: string };
-      expect(body.error).toBe("bad_request");
-      expect(body.message).toContain("app_url");
+  it.each([
+    "ftp://example.com",
+    "not a url",
+    urlWithCredentials("https://example.com", "u", "p"),
+    5,
+    "",
+  ])("refuses an invalid app_url %j with 400 and a message", async (bad) => {
+    const create = await send("POST", `/v1/workspaces/${wsId}/projects`, {
+      name: "bad",
+      app_url: bad,
+    });
+    expect(create.status).toBe(400);
+    const body = (await create.json()) as { error: string; message: string };
+    expect(body.error).toBe("bad_request");
+    expect(body.message).toContain("app_url");
 
-      const ok = (await (
-        await send("POST", `/v1/workspaces/${wsId}/projects`, { name: "ok" })
-      ).json()) as { id: string };
-      const update = await send("PUT", `/v1/workspaces/${wsId}/projects/${ok.id}`, {
-        app_url: bad,
-      });
-      expect(update.status).toBe(400);
-      expect(((await update.json()) as { message: string }).message).toContain("app_url");
-    },
-  );
+    const ok = (await (
+      await send("POST", `/v1/workspaces/${wsId}/projects`, { name: "ok" })
+    ).json()) as { id: string };
+    const update = await send("PUT", `/v1/workspaces/${wsId}/projects/${ok.id}`, {
+      app_url: bad,
+    });
+    expect(update.status).toBe(400);
+    expect(((await update.json()) as { message: string }).message).toContain("app_url");
+  });
 
   it("refuses an update without an app_url key", async () => {
     const p = (await (

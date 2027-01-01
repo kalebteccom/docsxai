@@ -6,6 +6,7 @@
 
 import { promises as fs } from "node:fs";
 import { BackendClientError } from "./backend-client.js";
+import { isFetchTimeout } from "./backend-client-fetch.js";
 import {
   redactUrl,
   redactUrlsIn,
@@ -18,9 +19,13 @@ import { resolveWorkspacePath, WORKSPACE_CONFIG_FILE } from "./workspace.js";
 /** The error code Node's fetch buries in `cause` (ECONNREFUSED, ENOTFOUND, ...), or the message when there is none. */
 function networkReason(e: unknown): string | undefined {
   if (!(e instanceof Error)) return undefined;
+  if (isFetchTimeout(e)) return "no answer in time";
   const cause = (e as { cause?: unknown }).cause;
   const code = cause && typeof cause === "object" ? (cause as { code?: unknown }).code : undefined;
   if (typeof code === "string") return sanitizeForTerminal(code);
+  if (cause instanceof Error && cause.message === "unexpected redirect") {
+    return "it answered with a redirect";
+  }
   return e instanceof TypeError && /fetch failed/i.test(e.message) ? e.message : undefined;
 }
 

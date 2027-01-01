@@ -120,9 +120,14 @@ Notes:
     (see the plugin), which then refines/produces the flow-file; this CLI command covers only the
     deterministic structured-input case.
   • lint runs pure-static checks across the workspace's flow-files, no Playwright, no live page. Rules:
-    R001 (deep extends chain), R002 (annotation anchored to a likely-unmounting click/navigate target,
-    suggest annotation.target override), R003 (wait_for with no timeout_ms on a long-async-looking step),
-    R004 (bare [data-*=…] selector, may have hidden duplicates; suggest :visible / :has-text qualifier).
+    R001 (deep extends chain), R002 (annotation anchored to a likely-unmounting click/navigate target),
+    R003 (selector wait_for with no timeout_ms on a long-async-looking step), R004 (bare [data-*=…]
+    selector that may hit hidden duplicates), R005 (missing extends target), R006 (unused locator),
+    R007 (terminal step with no success criterion), R008 (optional step with no wait_for or success),
+    R009 (wait_for: element_stable with no target), R010 (annotation on a redacted element),
+    R011 (optional step with no timeout_ms), R012 (hide step with no target), R013 (step targets or
+    anchors an element hidden earlier), R014 (wait step that only sleeps), R015 (matrix variants in
+    run order), R016 (unused copy_by_locale key), R017 (flow name differs from file name).
     Exit 1 if any warning/error; 0 otherwise. --format json emits machine-readable output for tooling.
   • flow-tree prints the workspace's extends graph (root flows + their descendants), plus any orphans
     (flows whose extends parent isn't in the workspace) and resolution issues (cycles / step-id collisions

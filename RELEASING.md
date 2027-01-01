@@ -20,7 +20,7 @@ The release pipeline stages each version: `npm stage publish <tarball> --access 
 1. **The manual trigger.** `.woodpecker/release.yaml` runs on the `manual` event only. A maintainer starts it for one tag. No push, pull request, tag or cron event starts it.
 2. **The CI guard on the config files.** The CI server runs a `.woodpecker/*.yaml` file only when it is on an allowlist and its first line is `# ci-optimised: v1`. A changed release config does not run until it passes the guard.
 3. **Tag equals HEAD.** `scripts/release-publish.sh` fetches the tag from `origin` and fails unless it points at the checked-out commit. Every package version must equal the tag.
-4. **Verify and dry-run first.** `publish` depends on `setup`, `build`, `verify` (typecheck and tests) and `dry-run` (package contents audit, pack, verify, `--dry-run`). The script also packs and checks all seven tarballs before its first publish call.
+4. **Verify and dry-run first.** `publish` depends on `setup`, `build`, `verify` (typecheck and tests) and `dry-run` (package contents audit, pack, verify, `--dry-run`). The script also packs and checks all eleven tarballs before its first publish call.
 5. **The secret is in one step.** Only the `publish` step names the publish secret. `dry-run` has no secret, and pull requests never see it.
 6. **The token can only stage.** npm rejects a direct publish with it, so nothing goes live without a maintainer's 2FA approval.
 
@@ -58,8 +58,8 @@ After a run, the owner promotes each staged version from a machine with 2FA: `np
 `scripts/release-approve.mjs` does the eleven approvals in one command. Run it from a checkout on a machine logged into npm. It reads the package list and order from `scripts/release-publish.sh`, runs `npm stage list <package> --json` for each, and prints a table of package, version, stage id and status. It refuses to continue when a stage is missing, duplicated, on the wrong dist-tag or not `ready` (a stage still `validating`: wait and rerun). The default is a dry run that prints the `npm stage approve <stage-id> --otp <code>` commands in order and changes nothing:
 
 ```sh
-node scripts/release-approve.mjs v0.3.0-rc.4
-node scripts/release-approve.mjs v0.3.0-rc.4 --approve
+node scripts/release-approve.mjs v0.3.0-rc.5
+node scripts/release-approve.mjs v0.3.0-rc.5 --approve
 ```
 
 With `--approve` it asks for a fresh 2FA code before each package and passes it to npm through the child process environment, so it is not on a command line that `ps` shows. `--otp <code>` (repeatable, used in order, the last one reused) is the non-interactive form and does put the code in shell history and `ps`. It stops at the first failed approval and prints what is live and what is still staged; rerunning skips packages already live. At the end it checks `npm view <package>@<version> version` and the dist-tag for all eleven. The script never reads or prints a token, never publishes, and never approves without a code. The manual commands above remain the fallback. A staged version is not on the registry, so a rerun with the same `RELEASE_TAG` tries to stage it again and npm refuses: approve or reject the earlier stage first.

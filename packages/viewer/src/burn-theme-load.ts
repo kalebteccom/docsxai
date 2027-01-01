@@ -2,7 +2,6 @@
 // file it names and the font file it points at. The pure parts (checks, layering) are in
 // burn-theme-config.ts; this file only does the reads and says what was missing.
 
-import { promises as fs } from "node:fs";
 import * as path from "node:path";
 import { contrastWarnings, weightWarnings, type BurnTheme } from "./burn-theme.js";
 import {
@@ -13,7 +12,12 @@ import {
 } from "./burn-theme-config.js";
 import { flattenTokens, type TokenLeaves } from "./burn-theme-tokens.js";
 import { parseFontMetrics, type FontMetrics } from "./font-metrics.js";
-import { MAX_JSON_BYTES, UnsafeFileError, readRegularFile } from "./safe-read.js";
+import {
+  MAX_JSON_BYTES,
+  UnsafeFileError,
+  readContainedRegularFile,
+  readRegularFile,
+} from "./safe-read.js";
 
 export const WORKSPACE_CONFIG_FILE = ".docsxai.json";
 const SOURCE = `${WORKSPACE_CONFIG_FILE} burn.theme`;
@@ -28,11 +32,21 @@ export interface ThemeFont {
 }
 
 /** Reads and measures a TTF or OTF the theme names under `key` (`font`, `font_fallback`). */
-export async function readFontFile(file: string, key = "font"): Promise<ThemeFont> {
+export async function readFontFile(
+  file: string,
+  key = "font",
+  workspace?: string,
+): Promise<ThemeFont> {
   let data: Buffer;
   try {
-    data = await readRegularFile(file, MAX_FONT_BYTES);
+    data =
+      workspace !== undefined
+        ? await readContainedRegularFile(workspace, file, MAX_FONT_BYTES)
+        : await readRegularFile(file, MAX_FONT_BYTES);
   } catch (e) {
+    if (e instanceof UnsafeFileError) {
+      throw new Error(`burn.theme ${key}: ${e.message}`);
+    }
     const missing = (e as NodeJS.ErrnoException).code === "ENOENT";
     throw new Error(
       missing
@@ -53,26 +67,24 @@ export async function readFontFile(file: string, key = "font"): Promise<ThemeFon
 }
 
 /** The theme's font file, read and measured; undefined when the theme uses the bundled Inter. */
-export async function loadThemeFont(theme: BurnTheme): Promise<ThemeFont | undefined> {
-  return theme.fontFile === null ? undefined : readFontFile(theme.fontFile);
+export async function loadThemeFont(
+  theme: BurnTheme,
+  workspace?: string,
+): Promise<ThemeFont | undefined> {
+  return theme.fontFile === null ? undefined : readFontFile(theme.fontFile, "font", workspace);
 }
 
 async function readTokens(workspace: string, from: string): Promise<TokenLeaves> {
   const file = workspaceFile(workspace, from);
   if (file === null) throw new BurnThemeError(SOURCE, [`from: "${from}" is outside the workspace`]);
-  const realRoot = await fs.realpath(workspace).catch(() => null);
-  const realFile = await fs.realpath(file).catch(() => null);
-  if (realRoot !== null && realFile !== null) {
-    const rel = path.relative(realRoot, realFile);
-    if (rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
-      throw new BurnThemeError(SOURCE, [`from: "${from}" is outside the workspace`]);
-    }
-  }
   let text: string;
   try {
-    text = (await readRegularFile(file, MAX_JSON_BYTES)).toString("utf8");
+    text = (await readContainedRegularFile(workspace, file, MAX_JSON_BYTES)).toString("utf8");
   } catch (e) {
     if (e instanceof UnsafeFileError) {
+      if (e.reason.startsWith("is outside")) {
+        throw new BurnThemeError(SOURCE, [`from: "${from}" is outside the workspace`]);
+      }
       throw new BurnThemeError(SOURCE, [
         `from: ${from} does not exist or cannot be read (${e.reason})`,
       ]);
@@ -138,8 +150,8 @@ export async function loadBurnTheme(workspace: string): Promise<LoadedTheme | un
   const parsed = parseThemeConfig(raw, SOURCE);
   const tokens = parsed.from !== undefined ? await readTokens(workspace, parsed.from) : undefined;
   const theme = resolveBurnTheme(parsed, { workspace, ...(tokens ? { tokens } : {}) }, SOURCE);
-  await loadThemeFont(theme);
-  for (const file of theme.fontFallback ?? []) await readFontFile(file, "font_fallback");
+  await loadThemeFont(theme, workspace);
+  for (const file of theme.fontFallback ?? []) await readFontFile(file, "font_fallback", workspace);
   return { theme, warnings: [...contrastWarnings(theme), ...weightWarnings(theme)] };
 }
 

@@ -2,12 +2,12 @@
 // the resolution precedence (explicit → `DOCSX_TOKEN` → stored, with refresh-rotation), and the
 // load/save helpers. Re-exported from `./backend-client.js`.
 
-import { randomBytes } from "node:crypto";
 import { promises as fs } from "node:fs";
-import * as path from "node:path";
+import { writeOwnerOnlyFile } from "./atomic-write.js";
 import { redactUrl, redactUrlsIn, shellQuote } from "./cli-messages.js";
 import { resolveWorkspacePath, resolveWorkspacePathReal } from "./workspace.js";
 import { BackendClientError, type BackendTokenFile } from "./backend-client-contracts.js";
+import { requestLimits } from "./backend-client-fetch.js";
 
 const BACKEND_TOKEN_FILE = "backend-token.json";
 
@@ -46,20 +46,7 @@ export async function saveBackendTokenFile(
   const authDir = resolveWorkspacePath(workspaceDir, ".auth");
   await fs.mkdir(authDir, { recursive: true, mode: 0o700 });
   const target = await resolveWorkspacePathReal(workspaceDir, ".auth", BACKEND_TOKEN_FILE);
-  const tmp = path.join(
-    path.dirname(target),
-    `.${path.basename(target)}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`,
-  );
-  try {
-    await fs.writeFile(tmp, JSON.stringify(tokens, null, 2) + "\n", {
-      encoding: "utf8",
-      mode: 0o600,
-      flag: "wx",
-    });
-    await fs.rename(tmp, target);
-  } finally {
-    await fs.rm(tmp, { force: true });
-  }
+  await writeOwnerOnlyFile(target, JSON.stringify(tokens, null, 2) + "\n");
   return target;
 }
 
@@ -101,6 +88,7 @@ export async function resolveBackendToken(opts: {
         grant_type: "refresh_token",
         refresh_token: stored.refresh_token,
       }).toString(),
+      ...requestLimits(),
     });
     if (!res.ok) throw new BackendClientError(`token refresh → ${res.status}`, res.status);
     refreshed = (await res.json()) as typeof refreshed;

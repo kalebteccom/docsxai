@@ -13,11 +13,12 @@ import { readRawCapture, type PackSource } from "./pack-source.js";
 import { PACK_CONFIG_FILE, readWorkspace } from "./pack-workspace.js";
 import { writePack } from "./pack-write.js";
 import { reportFailure, withNext } from "./cli-failure.js";
+import { shellQuote } from "./shell-quote.js";
 
 export const PACK_SYNOPSIS = `  docsxai-viewer pack <workspace-or-raw-dir> [--from-raw] [--out <dir>] [--public-prefix <path>] [--no-optimise] [--generated-for <text>]
   docsxai-viewer pack <workspace-or-raw-dir> --check --against <pack-dir> [--from-raw] [--threshold <pct>]`;
 
-export const PACK_DETAILS = `  pack, build the screenshot pack: burn annotations, optimise losslessly, hash-name, write manifest.json
+export const PACK_DETAILS = `  pack: build the screenshot pack: burn annotations, optimise losslessly, hash-name, write manifest.json
     <dir>            a workspace (has docs/ and pack.json) or a raw capture directory
                      (<flow>/<step>/<locale>.<theme>.<viewport>.png + .json, step.json, flow.json)
     --from-raw       read <dir> as a raw capture even when it has a docs/ directory
@@ -149,8 +150,9 @@ export async function runPack(argv: string[]): Promise<number> {
       `pack: ${built.files.size} image(s), ${written.length} written, ${removed.length} removed in ${outDir}\n`,
     );
     if (built.unplaceable > 0) {
+      const target = workspace ? shellQuote(dir) : "<workspace>";
       warn(
-        `${built.unplaceable} callout(s) found no clear spot; \`docsxai burn --report\` lists them`,
+        `${built.unplaceable} callout(s) found no clear spot; \`docsxai burn ${target} --report <file>\` lists them`,
       );
     }
     return 0;

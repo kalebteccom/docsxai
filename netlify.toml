@@ -52,3 +52,6 @@
     Strict-Transport-Security = "max-age=31536000; includeSubDomains"
     Permissions-Policy = "camera=(), microphone=(), geolocation=()"
     Cross-Origin-Opener-Policy = "same-origin"
+    # Non-breaking CSP baseline: Starlight injects inline scripts/styles without nonces or hashes,
+    # so script-src/style-src are omitted until hashes are wired in at build time.
+    Content-Security-Policy = "object-src 'none'; base-uri 'self'; frame-ancestors 'none'"

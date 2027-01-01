@@ -1,5 +1,10 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { API_VERSION, API_VERSION_HEADER, createBackendStub } from "../src/index.js";
+import {
+  API_VERSION,
+  API_VERSION_HEADER,
+  createBackendStub,
+  QueuedDispatcher,
+} from "../src/index.js";
 
 const TOKEN = "test-token";
 let base = "";
@@ -160,5 +165,33 @@ describe("backend stub", () => {
   it("warns when the client API version mismatches", async () => {
     const r = await fetch(`${base}/v1/health`, { headers: { [API_VERSION_HEADER]: "999" } });
     expect(r.headers.get("warning")).toMatch(/999/);
+  });
+
+  it("drains the dispatcher on close()", async () => {
+    const events: string[] = [];
+    const dispatcher = new QueuedDispatcher(async (job) => {
+      await new Promise((r) => setTimeout(r, 25));
+      events.push(job.delivery_id);
+    });
+    await dispatcher.dispatch({
+      delivery_id: "d-drain",
+      event: "push",
+      workspace_id: "ws",
+      project_id: "p",
+      repo: "octo-org/docs-site",
+      config: {
+        repo: "octo-org/docs-site",
+        events: ["push"],
+        strategy: "pr-comment",
+        workspace_rev: "head",
+        secret_env: "DOCSX_WEBHOOK_SECRET",
+        enabled: true,
+      },
+      payload: {},
+    });
+    const drainable = createBackendStub({ token: TOKEN, dispatcher });
+    await drainable.listen(0);
+    await drainable.close();
+    expect(events).toEqual(["d-drain"]);
   });
 });

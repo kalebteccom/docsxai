@@ -9,11 +9,12 @@ import {
   readDocPack,
   resolveWorkspacePath,
   uploadScreenshotBlobs,
+  writeFileAtomic,
   type DocPackPayloads,
 } from "@docsxai/engine";
 import { z } from "zod";
-import { writeFileAtomic } from "../atomic-write.js";
 import { backendFailure } from "../backend-failure.js";
+import { assertBaseUrlAllowed } from "../http-egress.js";
 import { defineTool, fail, ok, requireWorkspace, WORKSPACE_ARG } from "../shared.js";
 
 export const pushPackTool = defineTool({
@@ -41,24 +42,62 @@ export const pushPackTool = defineTool({
   async handler(args, ctx) {
     const ws = await requireWorkspace(args.workspace, ctx);
     const cfgPath = resolveWorkspacePath(ws, ".docsxai.json");
-    let wsCfg: {
+    let rawCfg: string;
+    try {
+      rawCfg = await fs.readFile(cfgPath, "utf8");
+    } catch (e) {
+      const problem = describeFsProblem(e);
+      if (problem) return fail(problem.reason, problem.next);
+      const code = (e as NodeJS.ErrnoException).code;
+      if (code === "ENOENT") {
+        return fail(
+          ".docsxai.json is missing",
+          "create a workspace with init_workspace, then retry",
+        );
+      }
+      if (code === "EISDIR") {
+        return fail(
+          ".docsxai.json is a directory, not a file",
+          "replace .docsxai.json with a JSON config file, then retry",
+        );
+      }
+      return fail(
+        `cannot read .docsxai.json${code ? ` (${code})` : ""}`,
+        "check that .docsxai.json is readable, then retry",
+      );
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(rawCfg);
+    } catch (e) {
+      if (e instanceof SyntaxError) {
+        // The parser's message quotes a piece of the file; the file name is what the caller needs.
+        return fail(
+          ".docsxai.json is not valid JSON",
+          "fix .docsxai.json so it parses, then retry",
+        );
+      }
+      throw e;
+    }
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return fail(
+        ".docsxai.json must contain a JSON object",
+        "replace .docsxai.json with a JSON object, then retry",
+      );
+    }
+    const wsCfg = parsed as {
       backend_url?: string;
       backend_workspace_id?: string;
       backend_project_id?: string;
       [k: string]: unknown;
     };
-    try {
-      wsCfg = JSON.parse(await fs.readFile(cfgPath, "utf8")) as typeof wsCfg;
-    } catch {
-      // The parser's message quotes a piece of the file; the file name is what the caller needs.
-      return fail(".docsxai.json is not valid JSON", "fix .docsxai.json so it parses, then retry");
-    }
-    if (!wsCfg.backend_url) {
+    if (typeof wsCfg.backend_url !== "string" || !wsCfg.backend_url) {
       return fail(
         "no backend_url in .docsxai.json",
         "set backend_url in .docsxai.json to the backend's address, then push again",
       );
     }
+    await assertBaseUrlAllowed(wsCfg.backend_url, ctx);
     const kind = args.kind ?? "calibrate";
     const author = args.author ?? process.env.USER ?? "unknown";
 

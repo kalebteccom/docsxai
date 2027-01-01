@@ -3,6 +3,7 @@
 // anything that is not a regular file and refuse a file above a size cap.
 
 import { constants, promises as fs } from "node:fs";
+import * as path from "node:path";
 
 /** Largest PNG read from a committed pack or a raw capture. */
 export const MAX_PNG_BYTES = 64 * 1024 * 1024;
@@ -74,6 +75,64 @@ export async function readRegularFile(file: string, maxBytes: number): Promise<B
   }
 }
 
+function isInsideRoot(realRoot: string, realTarget: string): boolean {
+  const rel = path.relative(realRoot, realTarget);
+  return rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+}
+
+/**
+ * Resolves `target` and verifies its real path stays inside `root`'s real path (blocking `..`,
+ * sibling-prefix paths and symlink escapes). Missing paths reject with the original `ENOENT` or
+ * `ENOTDIR`; paths resolving outside `root` reject with {@link UnsafeFileError}.
+ */
+export async function resolveContainedReal(root: string, target: string): Promise<string> {
+  const realRoot = await fs.realpath(root);
+  const realTarget = await fs.realpath(target);
+  if (!isInsideRoot(realRoot, realTarget)) {
+    throw new UnsafeFileError(target, "is outside the allowed directory");
+  }
+  return realTarget;
+}
+
+/**
+ * Real path of a regular file contained under `root`, or `null` when it is not there (`ENOENT`,
+ * or a parent that is a file). Refuses symlinks, non-regular files and paths whose real path
+ * leaves `root` with {@link UnsafeFileError}.
+ */
+export async function resolveContainedRegularFile(
+  root: string,
+  target: string,
+): Promise<string | null> {
+  try {
+    const first = await fs.lstat(target);
+    if (first.isSymbolicLink()) throw new UnsafeFileError(target, "is a symlink");
+    if (!first.isFile()) throw new UnsafeFileError(target, "is not a regular file");
+    return await resolveContainedReal(root, target);
+  } catch (e) {
+    if (e instanceof UnsafeFileError) throw e;
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return null;
+    throw e;
+  }
+}
+
+/**
+ * Bytes of a regular file contained under `root` of at most `maxBytes`. Checks `lstat` on the leaf
+ * (refusing symlinks and non-regular files), verifies the resolved real path stays inside `root`,
+ * then reads with `O_NOFOLLOW` and `O_NONBLOCK`. Missing files reject with the original `ENOENT`.
+ */
+export async function readContainedRegularFile(
+  root: string,
+  target: string,
+  maxBytes = MAX_JSON_BYTES,
+): Promise<Buffer> {
+  const first = await fs.lstat(target);
+  if (first.isSymbolicLink()) throw new UnsafeFileError(target, "is a symlink");
+  if (!first.isFile()) throw new UnsafeFileError(target, "is not a regular file");
+  await resolveContainedReal(root, target);
+  return readRegularFile(target, maxBytes);
+}
+
 /**
  * The text of a file, or `null` when it is not there (`ENOENT`, or a parent that is a file).
  * Any other failure (permissions, a directory in its place) rejects with an error that names the file.
@@ -85,5 +144,25 @@ export async function readTextIfPresent(file: string): Promise<string | null> {
     const code = (e as NodeJS.ErrnoException).code;
     if (code === "ENOENT" || code === "ENOTDIR") return null;
     throw new Error(`cannot read ${file} (${code ?? "unknown error"})`, { cause: e });
+  }
+}
+
+/**
+ * The UTF-8 text of a regular file contained under `root`, or `null` when it is not there
+ * (`ENOENT`, or a parent that is a file). Refuses symlinks, non-regular files, oversized files
+ * and paths whose real path leaves `root` with {@link UnsafeFileError}.
+ */
+export async function readContainedTextIfPresent(
+  root: string,
+  target: string,
+  maxBytes = MAX_JSON_BYTES,
+): Promise<string | null> {
+  try {
+    return (await readContainedRegularFile(root, target, maxBytes)).toString("utf8");
+  } catch (e) {
+    if (e instanceof UnsafeFileError) throw e;
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return null;
+    throw new Error(`cannot read ${target} (${code ?? "unknown error"})`, { cause: e });
   }
 }

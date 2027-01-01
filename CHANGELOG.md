@@ -7,12 +7,22 @@ All notable changes to this project. Format loosely follows [Keep a Changelog](h
 ### Changed
 
 - **Confluence `base_url` must be an Atlassian Cloud address (breaking).** `confluence:push` accepts `https` on a `*.atlassian.net` host, default port, with no credentials, query or fragment, and refuses any other value before the first request. A site published through a custom domain sets `base_url` to its `*.atlassian.net` address. Confluence Data Center is not supported. The publisher also gives an API call 30 seconds and an upload 120, follows attachment lists past the first page and reads attachments from inside the workspace only.
-- **The GitHub Action checks its inputs.** An empty `workspace` or `version`, an absolute or `..` `baseline`, a `fail-on` other than `warn` or `fail`, or a value that starts with `-` fails the step with exit code 2. The pull request comment is skipped when there is no drift report.
+- **Login and sign-in requests have limits.** An `api-login` redirect to another origin that would resend the request body (307 or 308) is refused, each request times out after 30 seconds, and a response over 2 MiB fails. With `DOCSX_EGRESS_GUARD` on, these requests and the `email-otp` inbox follow the same address rules as the browser. The `email-otp` inbox URL must answer without a redirect.
+- **MCP over HTTP reads plugin manifests and runs no plugin code.** `plugins_list` reports `not-loaded` for a valid plugin and `lint_flows` skips plugin rules with a warning. `push_pack`, `pull_pack` and `init_workspace` check the backend and app URLs against the address rules `run_flows` uses for `baseUrl`. Stdio is unchanged.
+- **Calls to the docsxai backend have a deadline and follow no redirects.** An API call gets 30 seconds and a screenshot transfer 120. Set `backend_url` to the final address of a backend that answers through a redirect.
+- **Backend processes can share a data dir.** A change that reads a file first holds `.store.lock`. A webhook run's engine process is stopped after 10 minutes, and shutdown waits for queued jobs.
+- **Publisher packages declare `exports`.** The five publisher plugins export their entry point and `package.json`; deep imports into `dist/` no longer resolve.
+- **The GitHub Action checks its inputs.** `version` takes an exact version or a dist-tag, no range. An empty `workspace` or `version`, an absolute or `..` `baseline`, a `fail-on` other than `warn` or `fail`, or a value that starts with `-` fails the step with exit code 2. The pull request comment is skipped when there is no drift report.
 - **Viewer and emitted-site text.** The index page's shortcut list names flows (`Next flow`, `First flow`) and moving between flow cards is announced to screen readers. Messages about skipped steps and annotations say what to fix. English and Spanish both changed.
 
 ### Fixed
 
 - **`zip` keeps a directory that is also reached through a link.** A directory inside the workspace is archived under every path that reaches it, and only a link back to a directory being walked is skipped. Links into `.auth/`, `halts/` and, without `--include-viewer`, `.viewer/` stay out of the archive.
+- **Confluence, Guru and SharePoint publishers retry a 429**, up to five times, waiting as long as `Retry-After` says with a cap of 30 seconds.
+- **`notion:push` clears pages whose first page of blocks holds only child pages.** Guru search stops with an error past its page limit instead of returning a partial list.
+- **`baseline` restores the previous baseline when the swap fails.** `push` names an `annotations.json` that is not valid JSON; it used to leave the file out.
+- **`login --oauth` keeps waiting after a callback with the wrong state** and stops when the backend declines, and `capture-auth` ends with an error when the browser is closed before the capture.
+- **The viewer refuses a screenshot, write-up or font that is a link or lies outside its folder.** Screenshot dialogs have a label for screen readers, and the shortcut list names `j` and `k`.
 - **Viewer and emitted-site fixes.** A failed screenshot no longer leaves a focusable link behind, focus returns to the image after a successful retry, retry keeps a URL fragment, and a call-out hidden with Escape shows again on the next hover, also after the pointer leaves from its badge.
 - **`diff` reports a browser build change only when every compared flow names its build.** A pack where some flows lack one no longer gets the line.
 - **A `plugins-lock.json` or plugin config that exists but can't be read stops plugin loading.** It used to count as absent. A plugin whose `register` file is outside its package is refused, and `constructor` and `prototype` are reserved plugin namespaces.

@@ -8,6 +8,7 @@ import {
   type BackendTokenFile,
   type OAuthLoginOptions,
 } from "./backend-client-contracts.js";
+import { readJsonBody, requestLimits } from "./backend-client-fetch.js";
 
 /**
  * Drive the authorization-code + PKCE handshake against the backend's minimal authorization
@@ -62,7 +63,8 @@ export async function oauthLogin(opts: OAuthLoginOptions): Promise<BackendTokenF
         "x-content-type-options": "nosniff",
       });
       res.end("docsxai login: state mismatch or missing code\n");
-      rejectCode(new BackendClientError("OAuth redirect carried a bad state or no code"));
+      // Our own state without a code is the backend declining; anything else did not come from it.
+      if (stateOk) rejectCode(new BackendClientError("the backend declined the sign-in"));
       return;
     }
     res.writeHead(200, {
@@ -90,7 +92,6 @@ export async function oauthLogin(opts: OAuthLoginOptions): Promise<BackendTokenF
   authorizeUrl.searchParams.set("code_challenge_method", "S256");
   authorizeUrl.searchParams.set("redirect_uri", redirectUri);
   authorizeUrl.searchParams.set("state", state);
-  opts.onAuthorizeUrl(authorizeUrl.toString());
 
   const timer = setTimeout(() => {
     rejectCode(new BackendClientError("OAuth login timed out waiting for the browser redirect"));
@@ -99,9 +100,11 @@ export async function oauthLogin(opts: OAuthLoginOptions): Promise<BackendTokenF
 
   let code: string;
   try {
+    opts.onAuthorizeUrl(authorizeUrl.toString());
     code = await codePromise;
   } finally {
     clearTimeout(timer);
+    server.closeAllConnections?.();
     server.close();
   }
 
@@ -114,6 +117,7 @@ export async function oauthLogin(opts: OAuthLoginOptions): Promise<BackendTokenF
       code_verifier: verifier,
       redirect_uri: redirectUri,
     }).toString(),
+    ...requestLimits(),
   });
   if (!res.ok) {
     const text = await res.text().catch(() => "");
@@ -122,11 +126,11 @@ export async function oauthLogin(opts: OAuthLoginOptions): Promise<BackendTokenF
       res.status,
     );
   }
-  const tokens = (await res.json()) as {
+  const tokens = await readJsonBody<{
     access_token: string;
     refresh_token: string;
     expires_in: number;
-  };
+  }>("token exchange", res);
   return {
     access_token: tokens.access_token,
     refresh_token: tokens.refresh_token,

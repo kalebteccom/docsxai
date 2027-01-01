@@ -8,6 +8,7 @@
 // plugins runtime exposes the same hook).
 
 import { z } from "zod";
+import { BLOCKED_REASON, requestProblem, resolveEgressGuard } from "../egress-guard.js";
 import { type AuthPageLauncher, launchAuthPage } from "./browser-session.js";
 import { jarAuthExpiry } from "./cookie-jar.js";
 import {
@@ -60,14 +61,39 @@ export function httpJsonInboxProvider(options: Record<string, unknown>): InboxPr
   return {
     async waitForMessage({ to, since, timeoutMs }) {
       const deadline = Date.now() + timeoutMs;
+      const guard = resolveEgressGuard(undefined);
       for (;;) {
         const remaining = Math.max(1, deadline - Date.now());
+        if (guard) {
+          const problem = await requestProblem(opts.url, guard);
+          if (problem !== null) {
+            throw new AuthStrategyConfigError(
+              `email-otp: inbox request blocked (${BLOCKED_REASON})`,
+            );
+          }
+        }
         try {
-          const res = await fetch(opts.url, { signal: AbortSignal.timeout(remaining) });
-          if (res.ok) {
-            const parsed = (await res.json()) as {
+          const res = await fetch(opts.url, {
+            redirect: "error",
+            signal: AbortSignal.timeout(remaining),
+          });
+          if (!res.ok) {
+            await res.body?.cancel().catch(() => undefined);
+          } else {
+            let parsed: {
               messages?: Array<{ to?: string; received_at?: string; body?: string }>;
             };
+            try {
+              parsed = (await res.json()) as typeof parsed;
+            } catch (parseErr) {
+              if (
+                parseErr instanceof DOMException &&
+                (parseErr.name === "TimeoutError" || parseErr.name === "AbortError")
+              ) {
+                throw parseErr;
+              }
+              parsed = {};
+            }
             const hit = (parsed.messages ?? [])
               .filter((m) => m.to === to && Date.parse(m.received_at ?? "") >= since)
               .at(-1);
@@ -92,7 +118,13 @@ export function httpJsonInboxProvider(options: Record<string, unknown>): InboxPr
             `email-otp: no message for the watched address arrived within ${timeoutMs}ms`,
           );
         }
-        await new Promise((r) => setTimeout(r, opts.poll_interval_ms));
+        const sleepMs = Math.max(0, Math.min(opts.poll_interval_ms, deadline - Date.now()));
+        if (sleepMs === 0) {
+          throw new AuthStrategyConfigError(
+            `email-otp: no message for the watched address arrived within ${timeoutMs}ms`,
+          );
+        }
+        await new Promise((r) => setTimeout(r, sleepMs));
       }
     },
   };

@@ -9,6 +9,7 @@
 import { existsSync, promises as fs } from "node:fs";
 import * as path from "node:path";
 import { parseAuthStrategyFile, storageStateFileName } from "./auth.js";
+import { requestLimits } from "./backend-client-fetch.js";
 import { redactUrl, redactUrlsIn, shellQuote } from "./cli-messages.js";
 import {
   EGRESS_DENY_PRIVATE_ENV,
@@ -342,7 +343,7 @@ export async function checkBackend(
   const base = backendUrl.replace(/\/+$/, "");
   const shown = redactUrl(base);
   try {
-    const res = await fetchImpl(`${base}/v1/health`, { signal: AbortSignal.timeout(2000) });
+    const res = await fetchImpl(`${base}/v1/health`, requestLimits(2000));
     if (!res.ok) {
       return {
         name: "backend",

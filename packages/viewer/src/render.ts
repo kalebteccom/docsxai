@@ -15,7 +15,11 @@ import { promises as fs } from "node:fs";
 import * as path from "node:path";
 import type { AnnotationRecord } from "./annotations.js";
 import { isSafeFlowName, isSafeStepId, showName } from "./safe-id.js";
-import { readTextIfPresent } from "./safe-read.js";
+import {
+  MAX_PNG_BYTES,
+  readContainedRegularFile,
+  readContainedTextIfPresent,
+} from "./safe-read.js";
 import { orderSteps } from "./step-order.js";
 import { viewerStamp } from "./viewer-version.js";
 import { flowPageHtml, indexHtml, type FlowSummary, type ViewerStep } from "./viewer-markup.js";
@@ -55,13 +59,6 @@ export interface BuildViewerResult {
   warnings: string[];
 }
 
-async function readTextIfExists(p: string): Promise<string | null> {
-  try {
-    return await fs.readFile(p, "utf8");
-  } catch {
-    return null;
-  }
-}
 export interface ParsedAnnotations {
   records: AnnotationRecord[];
   /** Reader-facing notes on a damaged file, rendered at the top of the flow page. */
@@ -101,6 +98,17 @@ export function parseAnnotations(text: string | null, lang?: string): ParsedAnno
   return { records, notices };
 }
 
+function pngSizeOf(buffer: Buffer): { width: number; height: number } | null {
+  const isPng =
+    buffer.length >= 24 &&
+    buffer.readUInt32BE(0) === 0x89504e47 &&
+    buffer.toString("latin1", 12, 16) === "IHDR";
+  if (!isPng) return null;
+  const width = buffer.readUInt32BE(16);
+  const height = buffer.readUInt32BE(20);
+  return width > 0 && height > 0 ? { width, height } : null;
+}
+
 /**
  * Width and height from a PNG's IHDR chunk (the first 24 bytes), or null when the file is not a
  * PNG. The viewer writes them on the <img> so the browser reserves the space before it loads.
@@ -110,14 +118,7 @@ export async function pngSize(file: string): Promise<{ width: number; height: nu
   if (!fh) return null;
   try {
     const { buffer, bytesRead } = await fh.read(Buffer.alloc(24), 0, 24, 0);
-    const isPng =
-      bytesRead === 24 &&
-      buffer.readUInt32BE(0) === 0x89504e47 &&
-      buffer.toString("latin1", 12, 16) === "IHDR";
-    if (!isPng) return null;
-    const width = buffer.readUInt32BE(16);
-    const height = buffer.readUInt32BE(20);
-    return width > 0 && height > 0 ? { width, height } : null;
+    return bytesRead === 24 ? pngSizeOf(buffer) : null;
   } finally {
     await fh.close();
   }
@@ -130,13 +131,6 @@ async function exists(p: string): Promise<boolean> {
   } catch {
     return false;
   }
-}
-
-async function isFile(p: string): Promise<boolean> {
-  return fs.stat(p).then(
-    (s) => s.isFile(),
-    () => false,
-  );
 }
 
 async function isDirectory(p: string): Promise<boolean> {
@@ -255,7 +249,7 @@ export async function buildViewer(opts: BuildViewerOptions): Promise<BuildViewer
     const flowSrc = path.join(opts.docsDir, flow);
     const lang = flowUiLang(flow, opts.lang);
     const parsed = parseAnnotations(
-      await readTextIfPresent(path.join(flowSrc, "annotations.json")),
+      await readContainedTextIfPresent(opts.docsDir, path.join(flowSrc, "annotations.json")),
       lang,
     );
     const annsByStep = new Map<string, AnnotationRecord[]>();
@@ -283,17 +277,27 @@ export async function buildViewer(opts: BuildViewerOptions): Promise<BuildViewer
         continue;
       }
       const shotRel = `screenshots/${id}.png`;
-      const hasShot = await isFile(path.join(flowSrc, shotRel));
-      if (hasShot) {
+      let shotBytes: Buffer | null = null;
+      try {
+        shotBytes = await readContainedRegularFile(
+          opts.docsDir,
+          path.join(flowSrc, shotRel),
+          MAX_PNG_BYTES,
+        );
+      } catch (e) {
+        const code = (e as NodeJS.ErrnoException).code;
+        if (code !== "ENOENT" && code !== "ENOTDIR") throw e;
+      }
+      if (shotBytes !== null) {
         await fs.mkdir(path.join(opts.outDir, flow, "screenshots"), { recursive: true });
-        await fs.copyFile(path.join(flowSrc, shotRel), path.join(opts.outDir, flow, shotRel));
+        await fs.writeFile(path.join(opts.outDir, flow, shotRel), shotBytes);
       }
       steps.push({
         id,
-        screenshot: hasShot ? shotRel : null,
-        size: hasShot ? await pngSize(path.join(flowSrc, shotRel)) : null,
+        screenshot: shotBytes !== null ? shotRel : null,
+        size: shotBytes !== null ? pngSizeOf(shotBytes) : null,
         anns: annsByStep.get(id) ?? [],
-        md: await readTextIfExists(path.join(flowSrc, `${id}.md`)),
+        md: await readContainedTextIfPresent(opts.docsDir, path.join(flowSrc, `${id}.md`)),
       });
     }
 

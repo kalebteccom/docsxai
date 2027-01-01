@@ -76,6 +76,9 @@ const { value, kind = ${JSON.stringify(ui.kinds["step id"])} } = Astro.props;
   .docsx-copy[data-state="done"] {
     background: var(--sl-color-gray-5);
   }
+  .docsx-copy[aria-busy="true"] {
+    cursor: progress;
+  }
   .docsx-copy-label {
     grid-area: 1 / 1;
     visibility: hidden;
@@ -149,8 +152,14 @@ const { value, kind = ${JSON.stringify(ui.kinds["step id"])} } = Astro.props;
     const clip = navigator.clipboard;
     if (!clip || typeof clip.writeText !== "function") return fallback(btn);
     // One write at a time per button: a click while one is pending does nothing.
+    let pending;
+    try {
+      pending = clip.writeText(btn.getAttribute("data-copy") || "");
+    } catch {
+      return fallback(btn);
+    }
     btn.setAttribute("aria-busy", "true");
-    clip.writeText(btn.getAttribute("data-copy") || "").then(
+    Promise.resolve(pending).then(
       () => {
         btn.removeAttribute("aria-busy");
         show(btn, "done", COPIED_MS);

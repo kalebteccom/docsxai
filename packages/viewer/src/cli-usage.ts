@@ -43,7 +43,7 @@ ${PACK_SYNOPSIS}
     <workspace>  a docsxai workspace (reads <workspace>/docs + <workspace>/flows)
     --out        site project directory (default: <workspace>/site)
     --build      also run astro build (writes <out>/dist)
-    --title      site title (default: "Documentation")
+    --title      site title (default: "Documentation" for English, "Documentación" for --lang es)
     --accent     accent hex color (overrides the style artifact's visual keys)
     --lang       locale of the site, e.g. es or es-ES (default: en; other tags give en); sets
                  Starlight's language and the text of the copy and retry components

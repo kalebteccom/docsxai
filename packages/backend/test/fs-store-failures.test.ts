@@ -60,4 +60,38 @@ describe("FsStore read failures", () => {
     expect(() => store.getProject(ws.id, "a\0b")).toThrow(NotFoundError);
     expect(() => store.getProject(ws.id, "x".repeat(300))).toThrow(NotFoundError);
   });
+
+  it("returns [] when projects dir is missing and rethrows other errors", () => {
+    const emptyDir = dataDir();
+    const emptyStore = new FsStore(emptyDir);
+    const ws = emptyStore.createWorkspace("w");
+    expect(emptyStore.listProjects(ws.id)).toEqual([]);
+
+    const brokenDir = dataDir();
+    const brokenStore = new FsStore(brokenDir);
+    const ws2 = brokenStore.createWorkspace("w");
+    fs.writeFileSync(path.join(brokenDir, "projects"), "not-a-directory");
+    expect(() => brokenStore.listProjects(ws2.id)).toThrow();
+  });
+
+  it("recovers from a stale lockfile and removes it after mutating", () => {
+    const dir = dataDir();
+    const store = new FsStore(dir);
+    const lockPath = path.join(dir, ".store.lock");
+    fs.writeFileSync(lockPath, "999999:stale-token\n", "utf8");
+    const old = new Date(Date.now() - 60_000);
+    fs.utimesSync(lockPath, old, old);
+
+    const ws = store.createWorkspace("recovered");
+    expect(store.getWorkspace(ws.id).name).toBe("recovered");
+    expect(fs.existsSync(lockPath)).toBe(false);
+  });
+
+  it("leaves no lockfile behind after a failed mutation", () => {
+    const dir = dataDir();
+    const store = new FsStore(dir);
+    fs.mkdirSync(path.join(dir, "workspaces.json"));
+    expect(() => store.createWorkspace("w")).toThrow(/workspaces\.json/);
+    expect(fs.existsSync(path.join(dir, ".store.lock"))).toBe(false);
+  });
 });

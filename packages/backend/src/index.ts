@@ -56,11 +56,22 @@ export async function runBackendStubCli(argv: string[]): Promise<number> {
   process.stdout.write(
     `docsxai-backend listening on ${url}  (${dataDir ? `data dir: ${dataDir}` : "in-memory; not for production"})\n`,
   );
+  let stopping = false;
   const stop = () => {
-    void stub.close().then(() => process.exit(0));
+    if (stopping) return;
+    stopping = true;
+    process.removeListener("SIGINT", stop);
+    process.removeListener("SIGTERM", stop);
+    void stub.close().then(
+      () => process.exit(0),
+      (e: unknown) => {
+        process.stderr.write(`docsxai-backend: error during shutdown: ${errorText(e)}\n`);
+        process.exit(1);
+      },
+    );
   };
-  process.on("SIGINT", stop);
-  process.on("SIGTERM", stop);
+  process.once("SIGINT", stop);
+  process.once("SIGTERM", stop);
   return 0; // long-lived
 }
 

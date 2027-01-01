@@ -23,11 +23,12 @@ import { planPlugins, type ResolvePluginsOptions } from "./plan.js";
 import { loadPlugins } from "./load.js";
 
 export type {
+  PluginPlan,
   PluginSourceResolution,
   ResolvedPluginSource,
   ResolvePluginsOptions,
 } from "./plan.js";
-export { resolvePluginSources } from "./plan.js";
+export { planPlugins, resolvePluginSources } from "./plan.js";
 export type { PluginRegisterApi } from "./load.js";
 
 /** Resolve, verify, and load the configured plugins. Every failure is a status, never a throw. */

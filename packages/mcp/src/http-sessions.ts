@@ -81,13 +81,18 @@ export class SessionRegistry {
     });
     const entry: Entry = { server, transport, inFlight: 0 };
     server.server.onclose = () => this.drop(entry);
+    let ok = false;
     try {
       await server.connect(transport);
       await transport.handleRequest(req, res, body);
+      ok = true;
     } finally {
       release();
-      // An initialize the transport rejected never got an id; close what it left behind.
-      if (!entry.id) await server.close().catch(() => undefined);
+      // Close and unregister if initialization failed or returned without assigning a session id.
+      if (!ok || !entry.id) {
+        this.drop(entry);
+        await server.close().catch(() => undefined);
+      }
     }
     return true;
   }

@@ -18,11 +18,11 @@ import {
   resolveWorkspacePathReal,
   runFlow,
   WorkspacePathEscapeError,
+  writeFileAtomic,
   type FlowFile,
   type StorageState,
 } from "@docsxai/engine";
 import { z } from "zod";
-import { writeFileAtomic } from "../atomic-write.js";
 import {
   defineTool,
   fail,
@@ -261,7 +261,8 @@ export const runFlowsTool = defineTool({
           ...(args.startFrom ? { startFrom: args.startFrom } : {}),
           ...(wsCfg?.annotations?.obstacles === true ? { obstacles: true } : {}),
         });
-        await fs.mkdir(resolveWorkspacePath(ws, "docs", flow.name), { recursive: true });
+        const flowDocsDir = await resolveWorkspacePathReal(ws, "docs", flow.name);
+        await fs.mkdir(flowDocsDir, { recursive: true });
         const annotationsPath = await resolveWorkspacePathReal(
           ws,
           "docs",
@@ -323,7 +324,7 @@ export const runFlowsTool = defineTool({
             : {}),
         };
       } finally {
-        await session.close();
+        await session.close().catch(() => undefined);
       }
     };
 

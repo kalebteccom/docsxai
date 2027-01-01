@@ -229,9 +229,11 @@ function tooBigNote(image: Image): { note: string } {
 export function createNotionPublisher(options: NotionPublisherOptions = {}): PublisherPlugin {
   return {
     async publish(ctx: PublisherContext): Promise<PublishResult> {
-      const tokenVar = Object.hasOwn(ctx.secretsEnv, "token")
-        ? ctx.secretsEnv["token"]!
-        : "NOTION_TOKEN";
+      const rawTokenVar = Object.hasOwn(ctx.secretsEnv, "token")
+        ? ctx.secretsEnv["token"]
+        : undefined;
+      const tokenVar =
+        typeof rawTokenVar === "string" && rawTokenVar.length > 0 ? rawTokenVar : "NOTION_TOKEN";
       const token = process.env[tokenVar];
       if (!token) throw new Error(`notion: missing integration token, set ${tokenVar}`);
 
@@ -381,7 +383,7 @@ export function createNotionPublisher(options: NotionPublisherOptions = {}): Pub
           warnings: [...projection.warnings],
         };
       } catch (e) {
-        const masked = singleLine(mask((e as Error).message));
+        const masked = singleLine(mask(e instanceof Error ? e.message : String(e)));
         log.error(masked);
         throw new Error(masked);
       }

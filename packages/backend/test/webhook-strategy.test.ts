@@ -169,6 +169,27 @@ describe("pr-comment strategy", () => {
     }
     expect(ghRequests).toHaveLength(0);
   });
+
+  it("disables redirects and cancels response body on ok and error", async () => {
+    for (const status of [201, 502]) {
+      let seenRedirect: RequestInit["redirect"];
+      let cancelled = false;
+      const body = new ReadableStream({
+        cancel() {
+          cancelled = true;
+        },
+      });
+      const fakeFetch: typeof fetch = (_input, init) => {
+        seenRedirect = init?.redirect;
+        return Promise.resolve(new Response(body, { status }));
+      };
+      const job = makeJob("pr-comment", { pull_request: { number: 3 } });
+      const result = await runStrategy(job, run, { ...deps(), fetchImpl: fakeFetch });
+      expect(seenRedirect).toBe("error");
+      expect(cancelled).toBe(true);
+      expect(result.ok).toBe(status === 201);
+    }
+  });
 });
 
 describe("viewer-refresh strategy", () => {
@@ -225,5 +246,22 @@ describe("wiki-push strategy", () => {
     expect(result.ok).toBe(false);
     expect(result.detail).toContain('publisher "confluence:push" not found');
     expect(result.detail).toContain("recorder:push");
+  });
+
+  it("ignores a symlinked projection.json instead of following it", async () => {
+    const outside = path.join(os.tmpdir(), `docsxai-outside-${process.pid}-${Date.now()}.json`);
+    fs.writeFileSync(outside, JSON.stringify({ leaked: true }));
+    try {
+      fs.symlinkSync(outside, path.join(workspaceDir, "projection.json"));
+      const job = makeJob("wiki-push", {}, { plugin: "recorder:push", plugin_config: {} });
+      const result = await runStrategy(job, run, { env });
+      expect(result.ok).toBe(true);
+      const call = JSON.parse(
+        fs.readFileSync(path.join(workspaceDir, "publish-call.json"), "utf8"),
+      );
+      expect(call.projection).toEqual({});
+    } finally {
+      fs.rmSync(outside, { force: true });
+    }
   });
 });

@@ -7,6 +7,7 @@
 // Every effect is injected (fetch, spawn, token provider, store) so strategies test with fakes.
 
 import type { ChildProcess } from "node:child_process";
+import { StringDecoder } from "node:string_decoder";
 import { pathToFileURL } from "node:url";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -25,14 +26,26 @@ export type SpawnLike = (
   command: string,
   args: string[],
   options: { env?: NodeJS.ProcessEnv; cwd?: string },
-) => Pick<ChildProcess, "stdout" | "stderr" | "on">;
+) => Pick<ChildProcess, "stdout" | "stderr" | "on"> & Partial<Pick<ChildProcess, "kill">>;
 
-/** Spawn a process and capture exit code + combined output (the last 64 KiB). */
+const DEFAULT_SPAWN_TIMEOUT_MS = 10 * 60 * 1000;
+const DEFAULT_KILL_GRACE_MS = 5_000;
+const MAX_REAP_GRACE_MS = 250;
+
+/**
+ * Spawn a process and capture exit code + combined output (the last 64 KiB). A rejection's message
+ * ends up in run history and pull request comments, so it never names the command or a path.
+ */
 export function spawnCapture(
   spawnImpl: SpawnLike,
   command: string,
   args: string[],
-  opts: { env?: NodeJS.ProcessEnv; cwd?: string } = {},
+  opts: {
+    env?: NodeJS.ProcessEnv;
+    cwd?: string;
+    timeoutMs?: number;
+    killGraceMs?: number;
+  } = {},
 ): Promise<{ code: number | null; output: string }> {
   return new Promise((resolve, reject) => {
     // .js bins run through the current node, fixture bins in tests aren't chmod+x.
@@ -45,16 +58,91 @@ export function spawnCapture(
         ...(opts.cwd !== undefined ? { cwd: opts.cwd } : {}),
       },
     );
+    const stdoutDecoder = new StringDecoder("utf8");
+    const stderrDecoder = new StringDecoder("utf8");
     let output = "";
     const cap = 64 * 1024;
     // Keep the tail: the last line (the engine's summary) is the one callers read.
-    const sink = (chunk: Buffer) => {
-      output = (output + chunk.toString("utf8")).slice(-cap);
+    const append = (text: string) => {
+      if (text) output = (output + text).slice(-cap);
     };
-    child.stdout?.on("data", sink);
-    child.stderr?.on("data", sink);
-    child.on("error", reject);
-    child.on("close", (code: number | null) => resolve({ code, output }));
+    const timeoutMs = opts.timeoutMs ?? DEFAULT_SPAWN_TIMEOUT_MS;
+    const killGraceMs = opts.killGraceMs ?? DEFAULT_KILL_GRACE_MS;
+    let settled = false;
+    let timedOut = false;
+    let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
+    let killTimer: ReturnType<typeof setTimeout> | undefined;
+    let reapTimer: ReturnType<typeof setTimeout> | undefined;
+
+    const clearTimers = () => {
+      if (timeoutTimer !== undefined) {
+        clearTimeout(timeoutTimer);
+        timeoutTimer = undefined;
+      }
+      if (killTimer !== undefined) {
+        clearTimeout(killTimer);
+        killTimer = undefined;
+      }
+      if (reapTimer !== undefined) {
+        clearTimeout(reapTimer);
+        reapTimer = undefined;
+      }
+    };
+
+    const failTimeout = () => {
+      if (settled) return;
+      settled = true;
+      clearTimers();
+      reject(new Error(`timed out after ${timeoutMs}ms`));
+    };
+
+    if (timeoutMs > 0) {
+      timeoutTimer = setTimeout(() => {
+        timedOut = true;
+        try {
+          child.kill?.("SIGTERM");
+        } catch {
+          // Process may have exited before SIGTERM was delivered.
+        }
+        killTimer = setTimeout(() => {
+          try {
+            child.kill?.("SIGKILL");
+          } catch {
+            // Process may have exited before SIGKILL was delivered.
+          }
+          reapTimer = setTimeout(failTimeout, Math.min(killGraceMs, MAX_REAP_GRACE_MS));
+          reapTimer.unref?.();
+        }, killGraceMs);
+        killTimer.unref?.();
+      }, timeoutMs);
+      timeoutTimer.unref?.();
+    }
+
+    child.stdout?.on("data", (chunk: Buffer | string) => {
+      append(typeof chunk === "string" ? chunk : stdoutDecoder.write(chunk));
+    });
+    child.stderr?.on("data", (chunk: Buffer | string) => {
+      append(typeof chunk === "string" ? chunk : stderrDecoder.write(chunk));
+    });
+    child.on("error", (err: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimers();
+      const code = (err as NodeJS.ErrnoException).code;
+      reject(new Error(`could not start${code ? ` (${code})` : ""}`, { cause: err }));
+    });
+    child.on("close", (code: number | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimers();
+      append(stdoutDecoder.end());
+      append(stderrDecoder.end());
+      if (timedOut) {
+        reject(new Error(`timed out after ${timeoutMs}ms`));
+        return;
+      }
+      resolve({ code, output });
+    });
   });
 }
 
@@ -166,13 +254,18 @@ async function prComment(
       "user-agent": "docsxai-backend",
     },
     body: JSON.stringify({ body }),
+    redirect: "error",
     signal: AbortSignal.timeout(GITHUB_FETCH_TIMEOUT_MS),
   });
-  return {
-    strategy: "pr-comment",
-    ok: res.ok,
-    detail: res.ok ? `commented on ${where}` : `GitHub API ${res.status} posting to ${where}`,
-  };
+  try {
+    return {
+      strategy: "pr-comment",
+      ok: res.ok,
+      detail: res.ok ? `commented on ${where}` : `GitHub API ${res.status} posting to ${where}`,
+    };
+  } finally {
+    await res.body?.cancel().catch(() => undefined);
+  }
 }
 
 // --- viewer-refresh -----------------------------------------------------------
@@ -286,7 +379,8 @@ async function wikiPush(
     };
   }
   const projectionPath = path.join(run.workspace_dir, "projection.json");
-  const projection = fs.existsSync(projectionPath)
+  const projectionStat = fs.lstatSync(projectionPath, { throwIfNoEntry: false });
+  const projection = projectionStat?.isFile()
     ? (JSON.parse(fs.readFileSync(projectionPath, "utf8")) as unknown)
     : {};
   const log = {

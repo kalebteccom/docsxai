@@ -90,10 +90,12 @@ sessions - and it keeps the runtime testable without a browser at all.
 | [plugin-sharepoint](/packages/plugin-sharepoint/) | Publisher plugin: idempotent SharePoint library push via Graph.          |
 | [plugin-starlight](/packages/plugin-starlight/)   | Renderer plugin: production Starlight docs site.                         |
 
-`mcp` and every `plugin-*` package except `plugin-sharepoint` are repo-only:
-`private: true`, not on npm. Build them from a checkout and wire a plugin by
-`{ "path": ... }`. The published packages are `docsxai`, `engine`, `viewer`, `plugin`,
-`backend`, `skill` and, experimental since `0.3.0-rc.3`, `plugin-sharepoint`.
+`mcp` and `plugin-starlight` are repo-only (`private: true`, not on npm). Build
+them from a checkout and wire `plugin-starlight` by `{ "path": ... }`. The
+published packages are `docsxai`, `engine`, `viewer`, `plugin`, `backend`,
+`skill`, `plugin-sharepoint` (experimental since `0.3.0-rc.3`), and the four
+publisher plugins `plugin-confluence`, `plugin-gitbook`, `plugin-guru`, and
+`plugin-notion` (experimental, first release on the `next` tag).
 
 Every arrow in that table points inward: surfaces wrap the engine, the engine
 wraps `BrowserDriver`, and nothing on the execution path knows an agent

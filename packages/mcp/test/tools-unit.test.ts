@@ -431,11 +431,32 @@ describe("failures name the failed thing and the next step", () => {
     expect(hintOf(r)).toContain("run_flows");
   });
 
+  it("pull_pack description documents optional skippedArtifacts", () => {
+    expect(tool("pull_pack").description).toContain("skippedArtifacts");
+  });
+
   it("push_pack names a .docsxai.json that is not JSON", async () => {
     const r = await run("push_pack", { workspace: badCfgWs });
     expect(r.ok).toBe(false);
     expect(errorOf(r)).toBe(".docsxai.json is not valid JSON");
     expect(hintOf(r)).toContain("so it parses");
+  });
+
+  it("push_pack rejects a .docsxai.json that is not a JSON object", async () => {
+    const arrWs = path.join(tmp, "array-config-ws");
+    await fs.mkdir(arrWs, { recursive: true });
+    await fs.writeFile(path.join(arrWs, ".docsxai.json"), "[]\n");
+    const r = await run("push_pack", { workspace: arrWs });
+    expect(r.ok).toBe(false);
+    expect(errorOf(r)).toBe(".docsxai.json must contain a JSON object");
+  });
+
+  it("push_pack reports EISDIR separately from invalid JSON", async () => {
+    const dirCfgWs = path.join(tmp, "dir-config-ws");
+    await fs.mkdir(path.join(dirCfgWs, ".docsxai.json"), { recursive: true });
+    const r = await run("push_pack", { workspace: dirCfgWs });
+    expect(r.ok).toBe(false);
+    expect(errorOf(r)).toBe(".docsxai.json is a directory, not a file");
   });
 
   it("pull_pack names the missing backend keys", async () => {

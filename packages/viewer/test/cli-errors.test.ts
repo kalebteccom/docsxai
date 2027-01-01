@@ -99,6 +99,11 @@ describe("viewer --help", () => {
   it("shows both pack forms in `pack --help`", async () => {
     await runViewerCli(["pack", "--help"]);
     expect(out).toContain("docsxai-viewer pack <workspace-or-raw-dir> --check");
+    expect(out).toContain("pack: build the screenshot pack:");
+    expect(out).toContain("--from-raw");
+    expect(out).toContain("--public-prefix");
+    expect(out).toContain("--no-optimise");
+    expect(out).toContain("--generated-for");
     expect(out).toContain("pack --check: rebuild");
   });
 

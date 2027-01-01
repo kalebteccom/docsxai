@@ -14,7 +14,7 @@ import { FlowExecutionError } from "./flow-halt.js";
 import { expandFlows, type FlowVariant } from "./flow-matrix.js";
 import { runFlow } from "./flow-runtime.js";
 import { launchPlaywrightSession } from "./playwright-driver.js";
-import { resolveWorkspacePath, resolveWorkspacePathReal } from "./workspace.js";
+import { resolveWorkspacePathReal } from "./workspace.js";
 import { describeBrowserLaunch } from "./browser-launch-error.js";
 import { fsErrorCode } from "./cli-messages.js";
 
@@ -170,8 +170,9 @@ export async function runFlowsInSessions(opts: RunFlowsOptions): Promise<RunFlow
         ...(browserBuild ? { browserBuild } : {}),
       });
       const docSegments = ["docs", flow.name, ...(unit.id ? [unit.id] : [])];
-      await fs.mkdir(resolveWorkspacePath(outputRoot, ...docSegments), { recursive: true });
-      // Flow names and variant ids come from the flow-files, resolve the write target symlink-aware.
+      // Flow names and variant ids come from the flow-files, resolve symlink-aware before mkdir.
+      const docDir = await resolveWorkspacePathReal(outputRoot, ...docSegments);
+      await fs.mkdir(docDir, { recursive: true });
       const annotationsPath = await resolveWorkspacePathReal(
         outputRoot,
         ...docSegments,

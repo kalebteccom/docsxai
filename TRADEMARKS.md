@@ -50,7 +50,7 @@ and don't present your version as "docsxai".
 ## Permission and questions
 
 For any use of the Marks beyond the nominative fair use above, or if
-you're unsure, ask first: <TRADEMARK-CONTACT@kalebtec.com>.
+you're unsure, ask first: security@kalebtec.com.
 
 _Kalebtec reserves the right to update this policy. This document is a
 statement of policy, not legal advice._

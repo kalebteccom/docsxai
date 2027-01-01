@@ -186,7 +186,7 @@ export class SpawnRunner {
         ok: false,
         exit_code: null,
         duration_ms: Date.now() - started,
-        summary: `engine spawn failed: ${(e as Error).message}`,
+        summary: `engine run failed: ${(e as Error).message}`,
         workspace_dir: workspaceDir,
       };
     }

@@ -35,8 +35,7 @@ feature kept. Names and copyright notices are unchanged.
 
 ## `@docsxai/backend`
 
-No production dependencies (node built-ins only: HTTP server, crypto,
-filesystem persistence).
+- `yaml`: ISC (plus Node built-ins for HTTP server, crypto, and filesystem persistence)
 
 ## `@docsxai/plugin`, `@docsxai/skill`
 
@@ -54,10 +53,16 @@ The SDK's transitive production dependencies are predominantly MIT
 `@hono/node-server`, `jose`, `pkce-challenge`, `raw-body`), plus
 `zod-to-json-schema` (ISC) and `json-schema-typed` (BSD-2-Clause).
 
-## `@docsxai/plugin-confluence`, `@docsxai/plugin-gitbook`, `@docsxai/plugin-guru`, `@docsxai/plugin-notion`, `@docsxai/plugin-sharepoint`, `@docsxai/plugin-starlight` (repo-only; not published at v1.0)
+## `@docsxai/plugin-confluence`, `@docsxai/plugin-gitbook`, `@docsxai/plugin-guru`, `@docsxai/plugin-notion`, `@docsxai/plugin-sharepoint` (publishable publisher plugins)
+
+No third-party production dependencies (workspace dependency only:
+`@docsxai/engine`, plus Node built-ins). `@docsxai/plugin-sharepoint` ships
+since `0.3.0-rc.3`; the other four publisher plugins publish on the `next` tag.
+
+## `@docsxai/plugin-starlight` (repo-only; not published at v1.0)
 
 No third-party production dependencies (workspace packages only:
-the engine, and for the Starlight plugin also the viewer).
+`@docsxai/engine` and `@docsxai/viewer`).
 
 ---
 
@@ -71,5 +76,5 @@ reviewed inclusions (file-level copyleft; unmodified use). Full license
 texts for each dependency are bundled in the published npm packages under
 each package's own `node_modules/<name>/LICENSE`.
 
-A complete generated `THIRD_PARTY_NOTICES.md` with verbatim license
-texts will replace this stub before v1.0.0 cuts.
+Verbatim license texts for all production dependencies will be generated and
+inserted into this file when v1.0.0 cuts.

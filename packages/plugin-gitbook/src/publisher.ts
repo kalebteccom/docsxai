@@ -361,9 +361,11 @@ async function resetHashes(
 export function createGitBookPublisher(options: GitBookPublisherOptions = {}): PublisherPlugin {
   return {
     async publish(ctx: PublisherContext): Promise<PublishResult> {
-      const tokenVar = Object.hasOwn(ctx.secretsEnv, "token")
-        ? ctx.secretsEnv["token"]!
-        : "GITBOOK_TOKEN";
+      const rawTokenVar = Object.hasOwn(ctx.secretsEnv, "token")
+        ? ctx.secretsEnv["token"]
+        : undefined;
+      const tokenVar =
+        typeof rawTokenVar === "string" && rawTokenVar.length > 0 ? rawTokenVar : "GITBOOK_TOKEN";
       const token = process.env[tokenVar];
       if (!token) throw new Error(`gitbook: missing API token, set ${tokenVar}`);
 

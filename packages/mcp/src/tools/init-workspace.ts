@@ -2,6 +2,7 @@
 
 import { initWorkspace } from "@docsxai/engine";
 import { z } from "zod";
+import { assertBaseUrlAllowed } from "../http-egress.js";
 import { defineTool, fail, ok, resolveToolPath } from "../shared.js";
 
 export const initWorkspaceTool = defineTool({
@@ -45,6 +46,7 @@ export const initWorkspaceTool = defineTool({
   },
   async handler(args, ctx) {
     const dir = ctx.workspaceRoot ? await resolveToolPath(args.dir, ctx) : args.dir;
+    if (args.appUrl) await assertBaseUrlAllowed(args.appUrl, ctx);
     try {
       const r = await initWorkspace({
         dir,

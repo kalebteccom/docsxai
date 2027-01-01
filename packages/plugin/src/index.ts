@@ -131,10 +131,10 @@ export function validateManifest(m: unknown): ValidationIssue[] {
 
 /** Parse a `.md` file's leading `---` YAML-ish frontmatter into a `key: value` record (no nested parsing). */
 function parseFrontmatter(text: string): Record<string, string> | null {
-  const m = /^---\n([\s\S]*?)\n---/.exec(text);
+  const m = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text);
   if (!m) return null;
   const out = Object.create(null) as Record<string, string>;
-  for (const line of m[1]!.split(/\n/)) {
+  for (const line of m[1]!.split(/\r?\n/)) {
     const kv = /^(\w+):\s*(.+)$/.exec(line);
     if (kv) out[kv[1]!] = kv[2]!.trim();
   }

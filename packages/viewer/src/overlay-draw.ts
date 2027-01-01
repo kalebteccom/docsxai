@@ -117,6 +117,7 @@ function renderOne(
     badge.style.cssText = "left:" + b.x + "px;top:" + b.y + "px";
     // The halo button carries the number in its label; the badge is a larger pointer target for it.
     badge.setAttribute("aria-hidden", "true");
+    badge.addEventListener("mousedown", (e) => e.preventDefault());
     badge.addEventListener("click", () => halo.click());
     wrap.appendChild(badge);
   }

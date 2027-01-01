@@ -24,6 +24,13 @@
   ],
   "main": "dist/register.js",
   "types": "dist/register.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/register.d.ts",
+      "default": "./dist/register.js"
+    },
+    "./package.json": "./package.json"
+  },
   "files": [
     "dist"
   ],

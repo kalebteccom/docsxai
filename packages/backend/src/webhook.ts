@@ -55,6 +55,8 @@ export interface WebhookJob {
 export interface RunDispatcher {
   /** Accept a job. Must resolve fast, execution happens after the 202 goes out. */
   dispatch(job: WebhookJob): Promise<void>;
+  /** Resolve once the accepted jobs have finished. The server awaits it on close. */
+  drain?(): Promise<void>;
 }
 
 export type ExecuteRun = (job: WebhookJob) => Promise<void>;

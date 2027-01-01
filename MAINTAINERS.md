@@ -15,8 +15,7 @@ It holds no model-provider SDKs.
 ## How decisions are made
 
 - The roadmap (in the `project-ideas` portfolio repo under
-  `projects/automated-site-documentation-bot/`) defines committed
-  direction.
+  `projects/docsxai/`) defines committed direction.
 - The portfolio `progress.md` and the archived closure summaries under
   `docs/archive/phase-plans/` record the _why_ behind each commitment.
 - Owner direction settles open questions.
@@ -24,7 +23,7 @@ It holds no model-provider SDKs.
 
 ## Role notes
 
-The repo has five packages with distinct shapes; in practice they are
+The repo has 13 packages with distinct shapes; in practice they are
 all owned by the same maintainer today, but the boundaries matter for
 review and contribution:
 
@@ -32,6 +31,8 @@ review and contribution:
   change here is reviewed against the two-mode architecture rule (no
   model API calls in the engine, deterministic replay byte-identical
   to source state).
+- **Meta-package** (`packages/docsxai/`): the single-install CLI
+  wrapper over `@docsxai/engine` and `@docsxai/viewer`.
 - **Plugin** (`packages/plugin/`): the Claude Code invocation
   surface. Changes here defer to engine semantics; new capability lives
   in the engine and the plugin exposes it.
@@ -44,6 +45,14 @@ review and contribution:
   by design; delegates to the plugin.
 - **Viewer** (`packages/viewer/`): static-HTML emit surface. Changes
   here must not introduce runtime third-party CDN dependencies.
+- **MCP server** (`packages/mcp/`): repo-only (`private: true`) stdio
+  and opt-in HTTP MCP server wrapping the engine.
+- **Publisher plugins** (`packages/plugin-confluence/`,
+  `packages/plugin-gitbook/`, `packages/plugin-guru/`,
+  `packages/plugin-notion/`, `packages/plugin-sharepoint/`): first-party
+  host-pinned wiki and document-library publishers.
+- **Renderer plugin** (`packages/plugin-starlight/`): repo-only
+  (`private: true`) Astro Starlight site renderer wrapping the viewer.
 
 ## How to influence direction
 
