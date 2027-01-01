@@ -499,13 +499,13 @@ describe("ConfluenceClient encoding, pagination, and timeout", () => {
   it("encodes all path parameters and passes redirect:'error' + AbortSignal to fetch", async () => {
     const calls: Array<{ url: string; init: RequestInit | undefined }> = [];
     const origFetch = globalThis.fetch;
-    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    globalThis.fetch = async (input: string | URL | Request, init?: RequestInit) => {
       calls.push({ url: String(input), init });
       return new Response(JSON.stringify({ results: [{ id: "att-1", title: "a.png" }] }), {
         status: 200,
         headers: { "content-type": "application/json" },
       });
-    }) as typeof fetch;
+    };
     try {
       const client = new ConfluenceClient("https://acme.atlassian.net", EMAIL, TOKEN, (s) => s);
       const id = "a/b?c#d";
@@ -578,7 +578,7 @@ describe("ConfluenceClient encoding, pagination, and timeout", () => {
     server.attachmentPageSize = undefined;
     const origFetch = globalThis.fetch;
     let hop = 0;
-    globalThis.fetch = (async () => {
+    globalThis.fetch = async () => {
       hop++;
       if (hop === 1) {
         return new Response(
@@ -593,7 +593,7 @@ describe("ConfluenceClient encoding, pagination, and timeout", () => {
         status: 200,
         headers: { "content-type": "application/json" },
       });
-    }) as typeof fetch;
+    };
     try {
       const absListed = await client.listAttachments(page.id);
       expect(absListed.map((a) => a.title)).toEqual(["one.png", "two.png"]);
@@ -611,7 +611,7 @@ describe("ConfluenceClient encoding, pagination, and timeout", () => {
 
     // Runaway pagination capped at MAX_ATTACHMENT_PAGES
     let seq = 0;
-    globalThis.fetch = (async () => {
+    globalThis.fetch = async () => {
       seq++;
       return new Response(
         JSON.stringify({
@@ -620,7 +620,7 @@ describe("ConfluenceClient encoding, pagination, and timeout", () => {
         }),
         { status: 200, headers: { "content-type": "application/json" } },
       );
-    }) as typeof fetch;
+    };
     try {
       await expect(client.listAttachments(page.id)).rejects.toThrow(
         new RegExp(`exceeded ${MAX_ATTACHMENT_PAGES} pages`),
@@ -637,8 +637,7 @@ describe("ConfluenceClient encoding, pagination, and timeout", () => {
     expect(await readBoundedText(new Response("y".repeat(100)), 10, true)).toBe("y".repeat(10));
 
     const origFetch = globalThis.fetch;
-    globalThis.fetch = (async () =>
-      new Response("x".repeat(495) + TOKEN, { status: 500 })) as typeof fetch;
+    globalThis.fetch = async () => new Response("x".repeat(495) + TOKEN, { status: 500 });
     try {
       const client = new ConfluenceClient("https://acme.atlassian.net", EMAIL, TOKEN, (s) =>
         s.split(TOKEN).join("<CONFLUENCE_TOKEN>"),
@@ -655,8 +654,8 @@ describe("ConfluenceClient encoding, pagination, and timeout", () => {
       globalThis.fetch = origFetch;
     }
 
-    globalThis.fetch = (async () =>
-      new Response("a".repeat(MAX_RESPONSE_BYTES + 1), { status: 200 })) as typeof fetch;
+    globalThis.fetch = async () =>
+      new Response("a".repeat(MAX_RESPONSE_BYTES + 1), { status: 200 });
     try {
       const client = new ConfluenceClient("https://acme.atlassian.net", EMAIL, TOKEN, (s) => s);
       await expect(client.getPage("1")).rejects.toThrow(/over 8388608 bytes/);

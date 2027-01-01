@@ -1448,11 +1448,11 @@ describe("adf to notion blocks", () => {
 
   it("rejects repeated next_cursor cycles in readChildren", async () => {
     const origFetch = globalThis.fetch;
-    globalThis.fetch = (async () =>
+    globalThis.fetch = async () =>
       new Response(JSON.stringify({ results: [], has_more: true, next_cursor: "loop-cursor" }), {
         status: 200,
         headers: { "content-type": "application/json" },
-      })) as typeof fetch;
+      });
     try {
       const client = new NotionClient("http://127.0.0.1:1/v1", "t", (s) => s, {
         allowLoopbackHttp: true,
