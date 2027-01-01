@@ -47,7 +47,6 @@ import Default from "@astrojs/starlight/components/Sidebar.astro";
   // reopen. Keep every group open and take the summaries out of the tab order.
   for (const summary of document.querySelectorAll<HTMLElement>("#starlight__sidebar summary")) {
     summary.tabIndex = -1;
-    summary.setAttribute("role", "presentation");
     summary.addEventListener("click", (event) => event.preventDefault());
     const group = summary.parentElement;
     if (group instanceof HTMLDetailsElement) group.open = true;

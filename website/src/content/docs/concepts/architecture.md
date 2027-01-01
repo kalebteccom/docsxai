@@ -92,10 +92,10 @@ sessions - and it keeps the runtime testable without a browser at all.
 
 `mcp` and `plugin-starlight` are repo-only (`private: true`, not on npm). Build
 them from a checkout and wire `plugin-starlight` by `{ "path": ... }`. The
-published packages are `docsxai`, `engine`, `viewer`, `plugin`, `backend`,
+packages in the release set are `docsxai`, `engine`, `viewer`, `plugin`, `backend`,
 `skill`, `plugin-sharepoint` (experimental since `0.3.0-rc.3`), and the four
 publisher plugins `plugin-confluence`, `plugin-gitbook`, `plugin-guru`, and
-`plugin-notion` (experimental, first release on the `next` tag).
+`plugin-notion` (experimental, not on npm yet).
 
 Every arrow in that table points inward: surfaces wrap the engine, the engine
 wraps `BrowserDriver`, and nothing on the execution path knows an agent

@@ -209,7 +209,7 @@ Two optional keys in the workspace's `.docsxai.json` activate plugins:
 }
 ```
 
-`@docsxai/plugin-confluence` is experimental and publishes on the `next` tag. Install it in the workspace with `npm i -D @docsxai/plugin-confluence@next` and wire it as `{ "package": "@docsxai/plugin-confluence" }`, or build it in a checkout (`pnpm -r build`) and wire it by path: `{ "path": "<checkout>/packages/plugin-confluence" }`. The `{ "package": ... }` form resolves only once the package is installed in the workspace.
+`@docsxai/plugin-confluence` is experimental and not on npm yet. Its first release goes to the `next` tag. From then on, install it in the workspace with `npm i -D @docsxai/plugin-confluence@next` and wire it as `{ "package": "@docsxai/plugin-confluence" }`, or build it in a checkout (`pnpm -r build`) and wire it by path: `{ "path": "<checkout>/packages/plugin-confluence" }`. The `{ "package": ... }` form resolves only once the package is installed in the workspace.
 
 Then pin and verify:
 
