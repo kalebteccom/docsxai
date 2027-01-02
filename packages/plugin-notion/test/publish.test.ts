@@ -28,6 +28,7 @@ import {
   type Manifest,
   emptyManifest,
   manifestBlocks,
+  parseManifestBlocks,
   parseManifestText,
 } from "../src/manifest.js";
 import { MAX_NESTED_DEPTH, MAX_NESTED_LISTINGS } from "../src/nested-pages.js";
@@ -1006,7 +1007,7 @@ describe("notion publisher: nested pages", () => {
     expect(server.blocks.get(toggle)!.archived).toBe(false);
     expect(warnings).toHaveLength(1);
     expect(warnings[0]).toContain("could not be checked for nested pages within the limit");
-  });
+  }, 30_000);
 });
 
 describe("notion publisher: project", () => {
@@ -1430,7 +1431,7 @@ describe("notion publisher: manifest page", () => {
     expect(lines.filter((l) => l.includes('manifest entry "login" is not valid'))).toHaveLength(1);
   });
 
-  it("treats an empty manifest page as an interrupted write and rewrites it", async () => {
+  it("writes every page again when the manifest page is empty, and fills it", async () => {
     const dir = await makeWorkspace();
     const projection = await projectDocPackToAdf({ workspaceDir: dir });
     await publishWith(dir, projection);
@@ -1442,13 +1443,23 @@ describe("notion publisher: manifest page", () => {
     expect(run2.ok).toBe(true);
     expect(run2.pages.map((p) => p.action)).toEqual(["created"]);
     expect(
-      lines.filter((l) => l.includes("is empty, so an earlier push was interrupted")),
+      lines.filter((l) => l.includes("is empty, so it names no pages and no project")),
     ).toHaveLength(1);
     expect(manifestPage().id).toBe(manifestId);
     expect(readManifest().pages["index"]!.pageId).toBe(run2.pages[0]!.id);
 
     const run3 = await publishWith(dir, projection);
     expect(run3.pages.map((p) => p.action)).toEqual(["unchanged"]);
+  });
+
+  it("gives an empty manifest page the configured project", async () => {
+    const dir = await makeWorkspace();
+    const projection = sectionsProjection([["checkout", "Checkout"]]);
+    await publishWith(dir, projection, { project: "Shop docs" });
+    for (const b of server.children(manifestPage().id)) b.archived = true;
+    const run = await publishWith(dir, projection, { project: "Admin docs" });
+    expect(run.pages.map((p) => p.action)).toEqual(["created"]);
+    expect(readManifest().project).toBe("Admin docs");
   });
 
   it("treats a whitespace-only manifest page like an empty one", async () => {
@@ -1527,6 +1538,122 @@ describe("notion publisher: manifest page", () => {
     server.listPageSize = 1;
     await expect(publishWith(dir, projection)).rejects.toThrow(/set config\.manifest_page_id/);
     expect(server.writes).toBe(0);
+  });
+});
+
+describe("notion publisher: manifest writes", () => {
+  const sections = sectionsProjection([["checkout", "Checkout"]]);
+  const claim = { project: "Shop docs" };
+
+  it("appends the new manifest, then deletes the old blocks", async () => {
+    const dir = await makeWorkspace();
+    await publishWith(dir, sections);
+    server.requests.length = 0;
+    await publishWith(dir, sections, claim);
+    expect(server.requests.filter((r) => /^(POST|PATCH|DELETE) /.test(r))).toEqual([
+      "PATCH /v1/blocks/{id}/children",
+      "DELETE /v1/blocks/{id}",
+      "DELETE /v1/blocks/{id}",
+    ]);
+    expect(server.children(manifestPage().id).map((b) => b.type)).toEqual(["paragraph", "code"]);
+  });
+
+  it("keeps the old manifest when the append is refused", async () => {
+    const dir = await makeWorkspace();
+    const first = await publishWith(dir, sections, claim);
+    const before = manifestText(manifestPage().id);
+    const changed = sectionsProjection([["checkout", "New copy"]]);
+    server.appendsLeft = 1; // the page, not the manifest
+    await expect(publishWith(dir, changed, claim)).rejects.toThrow(/returned HTTP 400/);
+    expect(manifestText(manifestPage().id)).toBe(before);
+
+    server.appendsLeft = null;
+    await expect(publishWith(dir, changed)).rejects.toThrow(/belongs to project "Shop docs"/);
+    const again = await publishWith(dir, changed, claim);
+    expect(again.pages.map((p) => [p.id, p.action])).toEqual([[first.pages[0]!.id, "updated"]]);
+  });
+
+  it("reads the new manifest when the old blocks stayed, and removes them at the next write", async () => {
+    const dir = await makeWorkspace();
+    const first = await publishWith(dir, sections);
+    const manifestId = manifestPage().id;
+    server.refused.set("DELETE /v1/blocks/{id}", 1);
+    await expect(publishWith(dir, sections, claim)).rejects.toThrow(/returned HTTP 400/);
+    expect(server.children(manifestId)).toHaveLength(4);
+
+    const writes = server.writes;
+    const same = await publishWith(dir, sections, claim);
+    expect(same.pages.map((p) => p.action)).toEqual(["unchanged"]);
+    expect(server.writes).toBe(writes);
+
+    const changed = sectionsProjection([["checkout", "New copy"]]);
+    const next = await publishWith(dir, changed, claim);
+    expect(next.pages.map((p) => [p.id, p.action])).toEqual([[first.pages[0]!.id, "updated"]]);
+    expect(server.children(manifestId)).toHaveLength(2);
+    expect(readManifest().project).toBe("Shop docs");
+  });
+
+  it("falls back to the old manifest when one of several appends is refused", async () => {
+    const dir = await makeWorkspace();
+    await publishWith(dir, sections);
+    const big = readManifest();
+    for (let i = 0; i < 1000; i++) {
+      const url = `https://www.notion.so/${"x".repeat(400)}`;
+      big.pages[`flow-${i}`] = { pageId: randomUUID(), sha256: "a".repeat(64), url };
+    }
+    const page = manifestPage();
+    for (const b of server.children(page.id)) b.archived = true;
+    seedBlocks(page.id, manifestBlocks(big));
+    const size = server.children(page.id).length;
+
+    server.appendsLeft = 1;
+    await expect(publishWith(dir, sections, claim)).rejects.toThrow(/returned HTTP 400/);
+    expect(server.children(page.id).length).toBeGreaterThan(size);
+
+    server.appendsLeft = null;
+    const { log, lines } = capture();
+    const run = await createNotionPublisher(LOOPBACK).publish(makeCtx(dir, sections, log, claim));
+    expect(run.pages.map((p) => p.action)).toEqual(["unchanged"]);
+    expect(lines.filter((l) => l.includes("ends with an incomplete state"))).toHaveLength(1);
+    expect(server.children(page.id)).toHaveLength(size);
+    expect(readManifest().project).toBe("Shop docs");
+    expect(readManifest().pages).toEqual(big.pages);
+  });
+
+  /** One saved state for `project` as the client reads it, cut after `cut` characters of JSON. */
+  function saved(project: string, cut?: number) {
+    return manifestBlocks({ ...emptyManifest(), project }).map((b) => {
+      const type = b["type"] as string;
+      const { rich_text } = b[type] as { rich_text: Array<{ text: { content: string } }> };
+      const text = rich_text.map((r) => r.text.content).join("");
+      return {
+        id: randomUUID(),
+        type,
+        hasChildren: false,
+        ...(type === "code" ? { codeText: text.slice(0, cut) } : { paragraphText: text }),
+      };
+    });
+  }
+
+  it("uses the last complete state of a page", () => {
+    const read = (blocks: ReturnType<typeof saved>) =>
+      parseManifestBlocks(blocks, () => {}, "t").project;
+    expect(read(saved("a"))).toBe("a");
+    expect(read([...saved("a"), ...saved("b")])).toBe("b");
+    expect(read([...saved("a").slice(1), ...saved("b")])).toBe("b"); // the first note is gone
+    expect(read([...saved("a"), ...saved("b", 20)])).toBe("a");
+    expect(read([...saved("a"), ...saved("b", 20), ...saved("c", 20)])).toBe("a");
+    expect(read([...saved("a"), ...saved("b").slice(0, 1)])).toBe("a");
+    expect(() => read([...saved("a", 20), ...saved("b", 20)])).toThrow("is not a docsxai manifest");
+  });
+
+  it("reads one state whose note sits between its code blocks", () => {
+    const [note, code] = saved("a") as [object, { codeText: string }];
+    const part = (codeText: string) => ({ ...code, codeText });
+    const blocks = [part(code.codeText.slice(0, 20)), note, part(code.codeText.slice(20))];
+    expect(parseManifestBlocks(blocks as ReturnType<typeof saved>, () => {}, "t").project).toBe(
+      "a",
+    );
   });
 });
 

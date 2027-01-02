@@ -6,7 +6,7 @@
 // connection: calls are spaced out, and a 429 (rate limited) or 529 (overloaded) is retried after
 // its `Retry-After`, a bounded number of times.
 
-import { isPageBlock, MAX_NESTED_LISTINGS, reasonToKeep } from "./nested-pages.js";
+import { deletableCheck } from "./nested-pages.js";
 
 export const DEFAULT_NOTION_URL = "https://api.notion.com/v1";
 export const NOTION_HOST = "api.notion.com";
@@ -171,6 +171,8 @@ export interface NotionChild {
   childTitle?: string;
   /** Text of a `code` block. */
   codeText?: string;
+  /** Text of a `paragraph` block. */
+  paragraphText?: string;
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -223,6 +225,9 @@ function asChild(value: unknown): NotionChild | null {
       ? { childTitle: body["title"] }
       : {}),
     ...(type === "code" && isObject(body) ? { codeText: plainText(body["rich_text"]) } : {}),
+    ...(type === "paragraph" && isObject(body)
+      ? { paragraphText: plainText(body["rich_text"]) }
+      : {}),
   };
 }
 
@@ -432,21 +437,16 @@ export class NotionClient {
    */
   async clearChildren(id: string, warn: (message: string) => void): Promise<void> {
     const handled = new Set<string>();
-    const budget = { listings: MAX_NESTED_LISTINGS };
-    const list = (block: string, from?: string) => this.listChildren(block, from);
+    const deletable = deletableCheck((b, from) => this.listChildren(b, from), id, warn);
     const seenCursors = new Set<string>();
     let cursor: string | undefined;
     for (let round = 0; round < MAX_CLEAR_ROUNDS; round++) {
       const { children, next } = await this.listChildren(id, cursor);
       let deleted = false;
       for (const child of children) {
-        if (handled.has(child.id) || isPageBlock(child)) continue;
+        if (handled.has(child.id)) continue;
         handled.add(child.id);
-        const reason = await reasonToKeep(list, child, budget);
-        if (reason !== null) {
-          warn(`page ${id}: ${child.type} block ${child.id} ${reason}, so it stays on the page`);
-          continue;
-        }
+        if (!(await deletable(child))) continue;
         await this.deleteBlock(child.id);
         deleted = true;
       }
@@ -467,6 +467,22 @@ export class NotionClient {
     throw new Error(
       `notion: page ${id} still has blocks after ${MAX_CLEAR_ROUNDS} rounds of deletes`,
     );
+  }
+
+  /**
+   * Puts `blocks` on a page in place of its content blocks: appends them, then deletes the blocks
+   * that were there before, with the same exceptions as {@link clearChildren}. The page holds the
+   * old content, the new one or both at any moment.
+   */
+  async replaceChildren(
+    id: string,
+    blocks: unknown[],
+    warn: (message: string) => void,
+  ): Promise<void> {
+    const { children } = await this.readChildren(id);
+    await this.appendBlocks(id, blocks);
+    const deletable = deletableCheck((b, from) => this.listChildren(b, from), id, warn);
+    for (const child of children) if (await deletable(child)) await this.deleteBlock(child.id);
   }
 
   /** Appends blocks in requests of at most 100 blocks and 400 KB, in order. */

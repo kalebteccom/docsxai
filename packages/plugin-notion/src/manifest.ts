@@ -5,12 +5,19 @@
 // it publishes. Its body is code blocks holding compact JSON: the page id and content hash of
 // every published page, and the project the target belongs to when one is configured. Anything read
 // back from Notion is validated before it is trusted.
+//
+// A write appends the new state after the old one and then deletes the old blocks, so the page can
+// hold several states when a write stopped in between. Each starts at the note paragraph, and the
+// last one that is complete counts.
 
-import { isNotionUrl, normalizeId } from "./notion-client.js";
+import { isNotionUrl, type NotionChild, normalizeId } from "./notion-client.js";
 import { codeBlocks, type NotionBlock } from "./notion-blocks.js";
 
 export const MANIFEST_SCHEMA = "docsxai/notion-manifest@1";
 export const MANIFEST_TITLE = "docsxai manifest";
+
+/** How the note above the JSON starts. A paragraph that starts like this opens a saved state. */
+const NOTE_START = "docsxai push state.";
 
 /** Invalid manifest entries named in the log; the rest are counted in one line. */
 const MAX_MANIFEST_WARNINGS = 20;
@@ -99,8 +106,7 @@ export function manifestBlocks(manifest: Manifest): NotionBlock[] {
   const { schema, project } = manifest;
   // `JSON.stringify` leaves an undefined project out.
   const json = JSON.stringify({ schema, project, pages: sortedPages(manifest) });
-  const note =
-    "docsxai push state. Deleting or editing this page makes the next push redo the work it describes.";
+  const note = `${NOTE_START} Deleting or editing this page makes the next push redo the work it describes.`;
   return [
     { type: "paragraph", paragraph: { rich_text: [{ type: "text", text: { content: note } }] } },
     ...codeBlocks(json),
@@ -108,29 +114,61 @@ export function manifestBlocks(manifest: Manifest): NotionBlock[] {
 }
 
 /**
- * The manifest in the text of a page's code blocks. Content that is not a docsxai manifest throws,
- * so a push never starts over (and duplicates every page) because the state page was edited by
- * hand. The same goes for a `project` that is not a project name. Single entries that fail
- * validation are dropped with a warning and redone, and fields this version does not know are
- * ignored.
+ * The manifest in the blocks of its page: the last saved state that is complete. Without one, the
+ * text of all code blocks together has to be a manifest, whatever paragraphs sit between them.
+ */
+export function parseManifestBlocks(
+  blocks: NotionChild[],
+  warn: (message: string) => void,
+  where: string,
+): Manifest {
+  const states: string[][] = [[]];
+  for (const block of blocks) {
+    if (block.paragraphText?.startsWith(NOTE_START)) states.push([]);
+    states.at(-1)!.push(block.codeText ?? "");
+  }
+  for (const state of [...states].reverse()) {
+    const manifest = readManifestText(state.join(""), warn);
+    if (!manifest) continue;
+    if (state !== states.at(-1)) {
+      warn(`${where} ends with an incomplete state, so the one saved before it is used`);
+    }
+    return manifest;
+  }
+  return parseManifestText(states.flat().join(""), warn, where);
+}
+
+/**
+ * The manifest in `text`. Content that is not a docsxai manifest throws, so a push never starts over
+ * (and duplicates every page) because the state page was edited by hand.
  */
 export function parseManifestText(
   text: string,
   warn: (message: string) => void,
   where: string,
 ): Manifest {
-  const notManifest = () => new Error(`notion: ${where} is not a docsxai manifest`);
+  const manifest = readManifestText(text, warn);
+  if (!manifest) throw new Error(`notion: ${where} is not a docsxai manifest`);
+  return manifest;
+}
+
+/**
+ * The manifest in `text`, or null when it is not one; a `project` that is not a project name counts
+ * as that too. Single entries that fail validation are dropped with a warning and redone, and
+ * fields this version does not know are ignored.
+ */
+function readManifestText(text: string, warn: (message: string) => void): Manifest | null {
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
   } catch {
-    throw notManifest();
+    return null;
   }
-  if (!isObject(parsed) || parsed["schema"] !== MANIFEST_SCHEMA) throw notManifest();
+  if (!isObject(parsed) || parsed["schema"] !== MANIFEST_SCHEMA) return null;
   const pageMap = parsed["pages"];
-  if (!isObject(pageMap)) throw notManifest();
+  if (!isObject(pageMap)) return null;
   const { project } = parsed;
-  if (project !== undefined && !isProjectName(project)) throw notManifest();
+  if (project !== undefined && !isProjectName(project)) return null;
   const manifest = emptyManifest();
   if (project !== undefined) manifest.project = project;
   let dropped = 0;

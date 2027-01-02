@@ -10,7 +10,8 @@
 // only pages whose hash changed and the manifest only when something was written, so an unchanged
 // pack costs a lookup of the manifest page, a read of it and zero writes. The manifest is written
 // last, and a page whose rewrite did not finish is recorded with an empty hash, so a push that
-// fails midway redoes exactly that page. The manifest can also name the project the target belongs
+// fails midway redoes exactly that page. The new manifest is appended before the old one is deleted,
+// so a manifest write that stops leaves a complete one to read. The manifest can also name the project the target belongs
 // to; a push for another one is refused before any write.
 //
 // Writing a page goes in this order: upload its images, create the page or set its title, delete
@@ -41,7 +42,7 @@ import {
   type Manifest,
   MANIFEST_TITLE,
   manifestBlocks,
-  parseManifestText,
+  parseManifestBlocks,
 } from "./manifest.js";
 import { adfToBlocks, type ImageResolver, safeName, splitText } from "./notion-blocks.js";
 import {
@@ -212,16 +213,16 @@ async function loadManifest(
   const { children, truncated } = await client.readChildren(pageId);
   if (truncated) throw new Error(`notion: manifest page ${pageId} is not a docsxai manifest`);
   const text = children.map((c) => c.codeText ?? "").join("");
-  // A write that died after clearing the page, or after creating it, leaves it with no JSON. That
-  // is an interrupted write of our own, so the pages are redone (and may be created a second time)
+  // A first write that died after creating the page leaves it with no JSON, and so does a page
+  // emptied by hand or by a plugin version that cleared it before writing. That is no manifest, so the pages are redone (and may be created a second time)
   // instead of every later push failing. A page with JSON that is not a manifest still refuses.
   if (text.trim() === "" && children.every((c) => c.type === "paragraph" || c.type === "code")) {
     log.warn(
-      `manifest page ${pageId} is empty, so an earlier push was interrupted; every page is written again and may be created a second time`,
+      `manifest page ${pageId} is empty, so it names no pages and no project; every page is written again and may be created a second time`,
     );
     return { manifest: emptyManifest(), pageId };
   }
-  const manifest = parseManifestText(text, (m) => log.warn(m), `manifest page ${pageId}`);
+  const manifest = parseManifestBlocks(children, (m) => log.warn(m), `manifest page ${pageId}`);
   return { manifest, pageId };
 }
 
@@ -389,8 +390,7 @@ export function createNotionPublisher(options: NotionPublisherOptions = {}): Pub
           try {
             const blocks = manifestBlocks(manifest);
             if (manifestPageId) {
-              await client.clearChildren(manifestPageId, warn);
-              await client.appendBlocks(manifestPageId, blocks);
+              await client.replaceChildren(manifestPageId, blocks, warn);
             } else {
               const created = await client.createPage(
                 config.parent,

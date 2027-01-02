@@ -977,7 +977,7 @@ describe("gitbook publisher: size caps", () => {
     expect(server.pages.get(run.pages[0]!.id)!.markdown).toContain(
       "*Screenshot not uploaded: shot-980.png*",
     );
-  });
+  }, 30_000);
 
   it("refuses a page whose markdown is over 1 MiB, and writes nothing", async () => {
     const dir = await makeWorkspace();

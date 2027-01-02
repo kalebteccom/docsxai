@@ -15,8 +15,27 @@ type ListChildren = (
   cursor?: string,
 ) => Promise<{ children: NotionChild[]; next: string | null }>;
 
+/**
+ * A check that tells whether a block of page `pageId` can be deleted without taking a page or
+ * database along. All its calls share one listing budget, and `warn` names each container that stays.
+ */
+export function deletableCheck(
+  list: ListChildren,
+  pageId: string,
+  warn: (message: string) => void,
+): (block: NotionChild) => Promise<boolean> {
+  const budget = { listings: MAX_NESTED_LISTINGS };
+  return async (block) => {
+    if (isPageBlock(block)) return false;
+    const reason = await reasonToKeep(list, block, budget);
+    if (reason === null) return true;
+    warn(`page ${pageId}: ${block.type} block ${block.id} ${reason}, so it stays on the page`);
+    return false;
+  };
+}
+
 /** True for a block that is itself a page or a database. */
-export function isPageBlock(block: NotionChild): boolean {
+function isPageBlock(block: NotionChild): boolean {
   return block.type === "child_page" || block.type === "child_database";
 }
 
@@ -24,7 +43,7 @@ export function isPageBlock(block: NotionChild): boolean {
  * Why `block` has to stay, or null when it holds no page or database at any level. A search that
  * reaches the depth limit or uses up `budget` is a reason to stay as well.
  */
-export async function reasonToKeep(
+async function reasonToKeep(
   list: ListChildren,
   block: NotionChild,
   budget: { listings: number },

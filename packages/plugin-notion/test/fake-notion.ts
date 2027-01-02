@@ -64,6 +64,8 @@ export interface FakeNotion {
   retryAfter: string | null;
   /** `METHOD /v1/path` -> number of requests still to refuse with a 400. */
   refused: Map<string, number>;
+  /** Appends still accepted; the ones after that get a 400. null accepts all. */
+  appendsLeft: number | null;
   /** When true, every request answers 500 with a body that echoes the token. */
   failEchoingSecrets: boolean;
   /** When set, every POST, PATCH and DELETE answers 307 with this `Location` and stores nothing. */
@@ -163,6 +165,7 @@ export async function startFakeNotion(
     busyStatus: 429,
     retryAfter: "1",
     refused: new Map(),
+    appendsLeft: null,
     failEchoingSecrets: false,
     redirectWritesTo: null,
     stall: [],
@@ -369,6 +372,11 @@ export async function startFakeNotion(
       }
       if (childrenRoute && method === "PATCH") {
         const children = body["children"];
+        if (state.appendsLeft !== null && state.appendsLeft-- <= 0) {
+          state.appendsLeft = 0;
+          fail(400, "validation_error", "refused by the test");
+          return;
+        }
         if (!state.pages.has(id!) && !state.blocks.has(id!)) {
           fail(404, "object_not_found", "Could not find block.");
           return;
