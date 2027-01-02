@@ -15,3 +15,11 @@ export function engineRunArgv(workspaceDir: string): string[] {
 export function engineRenderArgv(workspaceDir: string): string[] {
   return ["render", workspaceDir];
 }
+
+/** Where `docsxai export adf <workspace-dir>` writes the projection, relative to the workspace. */
+export const ADF_PROJECTION_FILE = ".export/adf/projection.json";
+
+/** `docsxai export adf <workspace-dir>`, one page for the project unless `mode` asks for a page per flow. */
+export function engineExportAdfArgv(workspaceDir: string, mode?: "page-tree"): string[] {
+  return ["export", "adf", workspaceDir, ...(mode ? ["--mode", mode] : [])];
+}

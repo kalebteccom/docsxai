@@ -11,7 +11,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 import type { Revision } from "./api.js";
 import { engineRunArgv } from "./engine-argv.js";
-import { denyPrivateAppUrl, isEnvFlagOff } from "./app-url.js";
+import { webhookEngineEnv } from "./engine-env.js";
+import { denyPrivateAppUrl } from "./app-url.js";
 import { MaterializeError, materializeDocPack } from "./materialize.js";
 import { serverPathHider } from "./server-paths.js";
 import type { BackendStore } from "./store.js";
@@ -24,26 +25,11 @@ import {
   type StrategyResult,
 } from "./strategy.js";
 
+export { EGRESS_DENY_PRIVATE_ENV, EGRESS_GUARD_ENV, webhookEngineEnv } from "./engine-env.js";
+
 export const ENGINE_BIN_ENV = "DOCSX_ENGINE_BIN";
 export const ENGINE_PACKAGE = "@docsxai/engine";
 export const ENGINE_BIN_NAME = "docsxai";
-export const EGRESS_GUARD_ENV = "DOCSX_EGRESS_GUARD";
-export const EGRESS_DENY_PRIVATE_ENV = "DOCSX_EGRESS_DENY_PRIVATE";
-
-/**
- * The environment a webhook run's engine gets: its request guard is on unless the operator set
- * `DOCSX_EGRESS_GUARD` to an off value (`0`, `false`, `no`), and it refuses private-network
- * addresses too when the backend refuses them in an `app_url` and `DOCSX_EGRESS_DENY_PRIVATE`
- * is not set. A value that is neither on nor off leaves the guard on.
- */
-export function webhookEngineEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const denyPrivate = env[EGRESS_DENY_PRIVATE_ENV] === undefined && denyPrivateAppUrl(env);
-  return {
-    ...env,
-    ...(isEnvFlagOff(env[EGRESS_GUARD_ENV]) ? {} : { [EGRESS_GUARD_ENV]: "1" }),
-    ...(denyPrivate ? { [EGRESS_DENY_PRIVATE_ENV]: "1" } : {}),
-  };
-}
 
 /**
  * Resolve the engine CLI like the engine resolves its viewer bin:
@@ -69,6 +55,17 @@ export function resolveEngineBin(env: NodeJS.ProcessEnv = process.env): string {
     // not installed next to the backend, fall through to PATH
   }
   return ENGINE_BIN_NAME;
+}
+
+/** The revision a job names is still being uploaded; the run is recorded as failed against it. */
+export class RevisionNotFinalizedError extends Error {
+  constructor(
+    readonly revisionId: string,
+    message: string,
+  ) {
+    super(message);
+    this.name = "RevisionNotFinalizedError";
+  }
 }
 
 /** The server's own record of a failed strategy: run history holds the text without paths. */
@@ -121,8 +118,25 @@ export class SpawnRunner {
     return this.materializeRevision(job, this.resolveRevision(job));
   }
 
+  /**
+   * The finalized revision the job runs against. `head` is the newest finalized one, found by
+   * walking the parents of the project's head; a revision id must itself be finalized.
+   */
   private resolveRevision(job: WebhookJob): Revision {
-    return this.opts.store.getRevision(job.workspace_id, job.project_id, job.config.workspace_rev);
+    const get = (id: string) => this.opts.store.getRevision(job.workspace_id, job.project_id, id);
+    const wanted = job.config.workspace_rev;
+    const named = get(wanted);
+    let rev = named;
+    while (wanted === "head" && !rev.finalized && rev.parent_revision_id !== null) {
+      rev = get(rev.parent_revision_id);
+    }
+    if (rev.finalized) return rev;
+    throw new RevisionNotFinalizedError(
+      named.id,
+      wanted === "head"
+        ? "the project has no finalized revision to run"
+        : `revision ${named.id} is not finalized`,
+    );
   }
 
   private materializeRevision(job: WebhookJob, rev: Revision): string {
@@ -166,14 +180,22 @@ export class SpawnRunner {
     const spawnImpl: SpawnLike = this.opts.spawnImpl ?? nodeSpawn;
 
     // Resolved once: `head` can move while the engine runs, and the run belongs to this revision.
-    const rev = this.resolveRevision(job);
+    let rev: Revision;
+    try {
+      rev = this.resolveRevision(job);
+    } catch (e) {
+      if (e instanceof RevisionNotFinalizedError) {
+        this.recordFailedRun(job, e.revisionId, e.message);
+      }
+      throw e;
+    }
     let workspaceDir: string;
     try {
       workspaceDir = this.materializeRevision(job, rev);
     } catch (e) {
       // Run history is readable by project token holders: a file system error names server paths.
       const reason = e instanceof MaterializeError ? e.message : "server file system error";
-      this.recordFailedRun(job, rev, `workspace could not be materialized: ${reason}`);
+      this.recordFailedRun(job, rev.id, `workspace could not be materialized: ${reason}`);
       throw e;
     }
     const hidePaths = serverPathHider(workspaceDir);
@@ -238,10 +260,10 @@ export class SpawnRunner {
   }
 
   /** Leave a failed row for a job that never reached the engine; a store error here must not mask the cause. */
-  private recordFailedRun(job: WebhookJob, rev: Revision, summary: string): void {
+  private recordFailedRun(job: WebhookJob, revisionId: string, summary: string): void {
     try {
       this.opts.store.appendRun(job.workspace_id, job.project_id, {
-        rev: rev.id,
+        rev: revisionId,
         ok: false,
         duration_ms: 0,
         summary: `[webhook ${job.event} ${job.delivery_id}] ${summary}`,

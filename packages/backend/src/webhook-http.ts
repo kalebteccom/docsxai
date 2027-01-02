@@ -22,6 +22,21 @@ export interface WebhookHttpContext {
   dispatcher: RunDispatcher;
 }
 
+/** The `pull_request` actions that bring new commits to document. */
+const PULL_REQUEST_ACTIONS: ReadonlySet<unknown> = new Set([
+  "opened",
+  "reopened",
+  "synchronize",
+  "ready_for_review",
+]);
+
+/** True for a delivery with something to document: not a branch deletion or a label change. */
+function bringsNewCommits(event: string, payload: unknown): boolean {
+  const p = payload as { action?: unknown; deleted?: unknown };
+  if (event === "pull_request") return PULL_REQUEST_ACTIONS.has(p.action);
+  return !(event === "push" && p.deleted === true);
+}
+
 /**
  * GitHub webhook receiver. Unauthenticated route, but strictly verified: the repo named in the
  * payload must map to a configured project, and the X-Hub-Signature-256 HMAC must validate
@@ -72,7 +87,7 @@ export async function handleGitHubWebhook(
     return sendJson(res, 200, { delivery_id: deliveryId, dispatched: false, reason: "disabled" });
   }
   const event = asSingle(req.headers[EVENT_HEADER]) ?? "";
-  if (!(match.config.events as string[]).includes(event)) {
+  if (!(match.config.events as string[]).includes(event) || !bringsNewCommits(event, payload)) {
     return sendJson(res, 200, {
       delivery_id: deliveryId,
       dispatched: false,

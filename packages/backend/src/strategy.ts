@@ -2,7 +2,8 @@
 // project, named in the webhook config:
 //   pr-comment      → post the run summary as a GitHub PR issue-comment (commit comment on push)
 //   viewer-refresh  → re-render the viewer from the materialized workspace, store it as a blob
-//   wiki-push       → invoke the project's configured publisher plugin (engine plugin contract:
+//   wiki-push       → export the workspace's ADF projection with the engine, then invoke the
+//                     project's configured publisher plugin (engine plugin contract:
 //                     package.json `docsxai` manifest + register(api) module) from an operator dir
 // Every effect is injected (fetch, spawn, token provider, store) so strategies test with fakes.
 
@@ -11,7 +12,19 @@ import { StringDecoder } from "node:string_decoder";
 import { pathToFileURL } from "node:url";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { RENDER_OUT_DIR, engineRenderArgv } from "./engine-argv.js";
+import {
+  ADF_PROJECTION_FILE,
+  RENDER_OUT_DIR,
+  engineExportAdfArgv,
+  engineRenderArgv,
+} from "./engine-argv.js";
+import { webhookEngineEnv } from "./engine-env.js";
+import {
+  partialPages,
+  publishDetail,
+  publishStoppedDetail,
+  type PublishOutcome,
+} from "./publish-summary.js";
 import {
   pluginConfigProblem,
   pluginDirs,
@@ -301,7 +314,7 @@ async function viewerRefresh(
     return {
       strategy: "viewer-refresh",
       ok: true,
-      detail: `viewer re-rendered (index sha256 ${ref.sha256.slice(0, 12)}…, ${ref.bytes} bytes)`,
+      detail: `viewer re-rendered (index sha256 ${ref.sha256}, ${ref.bytes} bytes)`,
     };
   }
   return { strategy: "viewer-refresh", ok: true, detail: "viewer re-rendered" };
@@ -318,12 +331,7 @@ interface PublisherPluginLike {
     config: Record<string, unknown>;
     secretsEnv: Record<string, string>;
     log: { info(m: string): void; warn(m: string): void; error(m: string): void };
-  }): Promise<{
-    ok: boolean;
-    target: string;
-    pages: Array<{ id: string; action: string }>;
-    warnings: string[];
-  }>;
+  }): Promise<PublishOutcome>;
 }
 
 type Publishers = Map<string, PublisherPluginLike>;
@@ -385,61 +393,85 @@ async function loadPublishers(env: NodeJS.ProcessEnv): Promise<Publishers> {
   return publishers;
 }
 
+/** The line an `export adf` failure explains itself on, without the follow-up command below it. */
+function exportFailureLine(output: string): string {
+  const lines = output.split("\n").filter((l) => l.trim() !== "");
+  return (lines.findLast((l) => l.startsWith("export adf: ")) ?? lines.at(-1) ?? "").trim();
+}
+
+/** True for a regular file whose real path is under `dir`. */
+function isFileInside(dir: string, file: string): boolean {
+  if (!fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) return false;
+  return fs.realpathSync(file).startsWith(fs.realpathSync(dir) + path.sep);
+}
+
+/** Run the engine's `export adf` on the workspace and read the projection it writes. */
+async function exportProjection(
+  job: WebhookJob,
+  run: StrategyRunInfo,
+  deps: StrategyDeps,
+): Promise<{ projection: unknown } | { problem: string }> {
+  const dir = run.workspace_dir;
+  const mode = job.config.plugin_config?.mode === "page-tree" ? "page-tree" : undefined;
+  const { code, output } = await spawnCapture(
+    deps.spawnImpl ?? (await import("node:child_process")).spawn,
+    deps.engineBin ?? "docsxai",
+    engineExportAdfArgv(dir, mode),
+    { env: webhookEngineEnv(deps.env ?? process.env), cwd: dir },
+  );
+  if (code !== 0) return { problem: `export exited ${code}: ${exportFailureLine(output)}` };
+  const file = path.join(dir, ADF_PROJECTION_FILE);
+  if (!isFileInside(dir, file)) return { problem: "the export left no projection file" };
+  try {
+    return { projection: JSON.parse(fs.readFileSync(file, "utf8")) as unknown };
+  } catch {
+    return { problem: "the exported projection is not readable JSON" };
+  }
+}
+
 async function wikiPush(
   job: WebhookJob,
   run: StrategyRunInfo,
   deps: StrategyDeps,
 ): Promise<StrategyResult> {
+  const failed = (detail: string): StrategyResult => ({ strategy: "wiki-push", ok: false, detail });
+  if (!run.ok) return failed("nothing published because the run failed");
   const pluginName = job.config.plugin;
-  if (!pluginName) {
-    return { strategy: "wiki-push", ok: false, detail: "no publisher plugin configured" };
-  }
+  if (!pluginName) return failed("no publisher plugin configured");
   const env = deps.env ?? process.env;
   const problem = pluginConfigProblem(job.config.plugin_config, env);
-  if (problem) return { strategy: "wiki-push", ok: false, detail: problem };
+  if (problem) return failed(problem);
   const publishers = await loadPublishers(env);
   const publisher = publishers.get(pluginName);
   if (!publisher) {
-    return {
-      strategy: "wiki-push",
-      ok: false,
-      detail: `publisher "${pluginName}" not found (loaded: ${[...publishers.keys()].join(", ") || "none"})`,
-    };
+    const loaded = [...publishers.keys()].join(", ") || "none";
+    return failed(`publisher "${pluginName}" not found (loaded: ${loaded})`);
   }
-  const projectionPath = path.join(run.workspace_dir, "projection.json");
-  const projectionStat = fs.lstatSync(projectionPath, { throwIfNoEntry: false });
-  const projection = projectionStat?.isFile()
-    ? (JSON.parse(fs.readFileSync(projectionPath, "utf8")) as unknown)
-    : {};
+  const exported = await exportProjection(job, run, deps);
+  if ("problem" in exported) return failed(exported.problem);
   const log = {
     info: () => {},
     warn: () => {},
     error: () => {},
   };
-  const result = await publisher.publish({
-    workspaceDir: run.workspace_dir,
-    projection,
-    artifactsDir: run.workspace_dir,
-    config: job.config.plugin_config ?? {},
-    secretsEnv: publisherSecretsEnv(env),
-    log,
-  });
-  const actions = result.pages.reduce<Record<string, number>>(
-    (acc, p) => {
-      acc[p.action] = (acc[p.action] ?? 0) + 1;
-      return acc;
-    },
-    Object.create(null) as Record<string, number>,
-  );
-  const actionSummary =
-    Object.entries(actions)
-      .map(([a, n]) => `${n} ${a}`)
-      .join(", ") || "0 pages";
+  let result: PublishOutcome;
+  try {
+    result = await publisher.publish({
+      workspaceDir: run.workspace_dir,
+      projection: exported.projection,
+      artifactsDir: run.workspace_dir,
+      config: job.config.plugin_config ?? {},
+      secretsEnv: publisherSecretsEnv(env),
+      log,
+    });
+  } catch (e) {
+    const pages = partialPages(e);
+    if (pages.length === 0) throw e;
+    return failed(publishStoppedDetail(e, pages));
+  }
   return {
     strategy: "wiki-push",
     ok: result.ok,
-    detail: `published to ${result.target}: ${actionSummary}${
-      result.warnings.length ? ` (${result.warnings.length} warnings)` : ""
-    }`,
+    detail: publishDetail(result, run.workspace_dir),
   };
 }

@@ -11,6 +11,7 @@
   "errorCodes": [
     "bad_request",
     "consent_required",
+    "forbidden",
     "internal",
     "invalid_request",
     "method_not_allowed",

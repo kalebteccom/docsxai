@@ -20,7 +20,11 @@ Everything except `/v1/health`, the OAuth endpoints and `/v1/github/webhook`
 
 - **CI token** - start the server with `DOCSX_TOKEN` set; callers present
   it as `Authorization: Bearer <token>`. With no token configured the
-  stub accepts any non-empty bearer value.
+  stub accepts any non-empty bearer value, and on its loopback address it
+  answers only requests whose `Host` is `localhost`, `127.0.0.0/8` or `[::1]`
+  (any port). Any other `Host` gets 403 `forbidden`, except on
+  `/v1/github/webhook`. Set `DOCSX_TOKEN` before putting a proxy with a public
+  name in front of the server.
 - **OAuth 2.1 access token** - issued by the backend's own minimal
   authorization server (authorization-code with PKCE, S256 only, loopback
   redirect URIs only). `docsxai login --backend-url <url> --oauth <workspace>`
@@ -110,7 +114,7 @@ curl -s -X POST $BASE/v1/workspaces/6f51…/projects/a90c…/revisions/1d4f…/f
 | GET    | `/v1/workspaces/:ws/projects/:project/run-history` | List execution-run records (newest first).             |
 | POST   | `/v1/workspaces/:ws/projects/:project/run-history` | Append a record (`{ rev, ok, duration_ms, summary }`). |
 
-A project keeps its newest 1000 records; appending past that drops the oldest. A webhook run records the revision it executed against, not a `head` that moved while it ran, and a job whose workspace could not be laid out appends a failed record with the reason. `ok` must be a boolean, `duration_ms` a non-negative number and `summary` a string, or the POST gets 400 `bad_request`.
+A project keeps its newest 1000 records; appending past that drops the oldest. A webhook run records the revision it executed against, not a `head` that moved while it ran, and a job that has no finalized revision to run, or whose workspace could not be laid out, appends a failed record with the reason. `ok` must be a boolean, `duration_ms` a non-negative number and `summary` a string, or the POST gets 400 `bad_request`.
 
 ```sh
 curl -s $BASE/v1/workspaces/6f51…/projects/a90c…/run-history -H "$AUTH" -H "$VER"
@@ -203,8 +207,24 @@ replay-guarded by delivery id, then dispatched serially per project: the
 revision's artifacts are materialized into a temp workspace, the engine CLI
 runs them, and the output goes to one of three strategies - `pr-comment`
 (run summary on the PR or commit), `viewer-refresh` (re-render the viewer,
-store `index.html` as a blob), or `wiki-push` (load a publisher plugin and
-report its result into run history).
+store its landing page, `index.html`, as a blob), or `wiki-push` (export the
+pages, hand them to a publisher plugin and report its result into run
+history).
+
+A `pull_request` delivery starts a run only for the actions `opened`,
+`reopened`, `synchronize` and `ready_for_review`. Any other action, and a
+`push` that deletes its ref, gets 200 with `reason: "event-filtered"`.
+
+A run uses a finalized revision: `head` in `workspace_rev` is the newest
+finalized one. With none, or with the id of a revision that is not finalized,
+the run is recorded as failed.
+
+`wiki-push` publishes nothing when the run or the export fails. It publishes
+one page, or a page per flow with `"mode": "page-tree"` in `plugin_config`.
+Step write-ups are not part of a pushed revision, so the pages have headings
+and screenshots without that text. The run summary lists section and page id
+pairs. For `confluence:push`, copy them into `plugin_config.page_map` after
+the first run so later runs update those pages.
 
 An unparsable payload, a payload without `repository.full_name` and a
 repository with no configured project get the same 401 as a bad signature.

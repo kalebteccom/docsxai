@@ -175,6 +175,41 @@ describe("POST /v1/github/webhook", () => {
     expect(dispatched).toHaveLength(0);
   });
 
+  const withFields = (fields: Record<string, unknown>) =>
+    JSON.stringify({ ...(JSON.parse(PUSH_FIXTURE) as object), ...fields });
+
+  it.each(["opened", "reopened", "synchronize", "ready_for_review"])(
+    "dispatches a pull_request delivery whose action is %s",
+    async (action) => {
+      await putConfig({ events: ["pull_request"] });
+      const res = await deliver({ event: "pull_request", body: withFields({ action }) });
+      expect(res.status).toBe(202);
+      expect(dispatched).toHaveLength(1);
+    },
+  );
+
+  it.each([
+    ["pull_request", { action: "labeled" }],
+    ["pull_request", { action: "closed" }],
+    ["pull_request", {}],
+    ["push", { deleted: true }],
+  ])("acknowledges but filters a %s delivery with %j", async (event, fields) => {
+    await putConfig({ events: ["push", "pull_request"] });
+    const body = withFields(fields);
+    // Sent twice: a filtered delivery id is not remembered, so neither answer is a duplicate.
+    for (let i = 0; i < 2; i++) {
+      const res = await deliver({ event, body, delivery: "filtered-2" });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({
+        delivery_id: "filtered-2",
+        dispatched: false,
+        reason: "event-filtered",
+        event,
+      });
+    }
+    expect(dispatched).toHaveLength(0);
+  });
+
   it("acknowledges but skips dispatch when the config is disabled", async () => {
     await putConfig({ enabled: false });
     const res = await deliver({});

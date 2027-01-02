@@ -7,9 +7,9 @@ Authenticated service that persists doc packs (projects, revisions, flow-files, 
 ## Surface
 
 - **`ROUTES`** in `src/api.ts`: the canonical endpoint list. `/v1/workspaces/{ws}/projects/{p}/revisions/{rev}/{flows|annotations|screenshots|style|locators}`, plus run history, blobs, the auth-cache relay, and the OAuth endpoints. Versioned via the `Docsxai-Api-Version` header.
-- **Linear immutable revisions**: every `calibrate` / `run` / human edit creates a new revision with `id` / `parent_revision_id` / `kind` / `author` / `created_at`. No branches; concurrent-edit conflicts surface as failed pushes resolved via re-pull + re-edit.
+- **Linear immutable revisions**: every `calibrate` / `run` / human edit creates a new revision with `id` / `parent_revision_id` / `kind` / `author` / `created_at`. No branches and no conflict check: when two people push, the later push becomes `head` and the earlier revision stays in the history, where it can still be read by id.
 - **`createBackendStub({ token?, store?, dataDir? })`**: starts the server bound to loopback; used by the engine's integration tests and as the local dev backend.
-- **`docsxai-backend`** bin: the same server as a standalone process, run as `docsxai-backend --port=4477 --data-dir=~/.docsxai-data` (`--port 4477` works too). A missing flag value, a port outside 0-65535 or an unknown argument exits 2 with a usage line; a port already in use or an unusable data dir exits 1 with one line naming it.
+- **`docsxai-backend`** bin: the same server as a standalone process, run as `docsxai-backend --port=4477 --data-dir=~/.docsxai-data` (`--port 4477` works too). A missing flag value, a port outside 0-65535 or an unknown argument exits 2 with a usage line, and so does a `DOCSX_TOKEN` that is set but empty or a bad `DOCSX_OAUTH_REFRESH_TTL_DAYS`; a port already in use or an unusable data dir exits 1 with one line naming it.
 
 ## Persistence modes
 
@@ -33,7 +33,7 @@ auth-cache/<wsId>/<role>.json
 webhook-deliveries.json   ← replay guard: last 100 delivery ids
 ```
 
-Each project keeps its newest 1000 run-history records (`RUN_HISTORY_LIMIT`); appending past that drops the oldest. A webhook run records the revision it executed against, not a `head` that moved while it ran, and a job whose workspace could not be laid out appends a failed record with the reason. Writes are atomic (tmp file + rename) and owner-only, and a change that reads a file first holds `.store.lock`, so multiple processes can share one data dir. A lock left by a process that died is cleared after 30 seconds; a change that waits more than 10 seconds for the lock fails. Reads always go to disk. Every path join is containment-guarded against the data root, so traversal-shaped ids read as not-found and traversal-shaped writes throw. `FsStore` and `MemoryStore` list projects in creation order, and a webhook picks the first project whose `repo` matches in that order. A request target the URL parser rejects (`GET //`, `GET //[`) gets `400 bad_request`.
+Each project keeps its newest 1000 run-history records (`RUN_HISTORY_LIMIT`); appending past that drops the oldest. A webhook run records the revision it executed against, not a `head` that moved while it ran, and a job that has no finalized revision to run, or whose workspace could not be laid out, appends a failed record with the reason. Writes are atomic (tmp file + rename) and owner-only, and a change that reads a file first holds `.store.lock`, so multiple processes can share one data dir. A lock left by a process that died is cleared after 30 seconds; a change that waits more than 10 seconds for the lock fails. Reads always go to disk. Every path join is containment-guarded against the data root, so traversal-shaped ids read as not-found and traversal-shaped writes throw. `FsStore` and `MemoryStore` list projects in creation order, and a webhook picks the first project whose `repo` matches in that order. A request target the URL parser rejects (`GET //`, `GET //[`) gets `400 bad_request`.
 
 ## Blob protocol
 
@@ -54,7 +54,7 @@ Blobs are deduplicated across revisions and projects: an unchanged screenshot co
 
 Two ways through the bearer gate (everything except `/v1/health` and the OAuth endpoints):
 
-- **CI token**: start the server with `DOCSX_TOKEN` set (or the `token` option); callers present it as `Authorization: Bearer <token>`. If no token is configured the stub accepts any non-empty bearer.
+- **CI token**: start the server with `DOCSX_TOKEN` set (or the `token` option); callers present it as `Authorization: Bearer <token>`. If no token is configured the stub accepts any non-empty bearer, and answers only requests whose `Host` is `localhost`, `127.0.0.0/8` or `[::1]` (any port); any other gets **403** `{ "error": "forbidden" }`. `/v1/github/webhook` is exempt because it checks a signature. Turning on `DOCSX_OAUTH_AUTO_APPROVE` does not change this. With a token, or on a non-loopback bind, the `Host` is not checked. Set `DOCSX_TOKEN` before you put a proxy with a public name in front of the server.
 - **OAuth 2.1 access token**: issued by the built-in authorization server, below.
 
 Failed auth → **401** with a `WWW-Authenticate: Bearer` header.
@@ -105,7 +105,7 @@ backend's webhook config.
 GitHub push/PR ──▶ POST /v1/github/webhook          (no bearer auth; HMAC-verified)
                      │  repo → project (webhook configs)
                      │  X-Hub-Signature-256 against env[secret_env] (constant-time)
-                     │  event filter · replay guard (last 100 delivery ids)
+                     │  event and action filter · replay guard (last 100 delivery ids)
                      ▼  202 { delivery_id, project_id, dispatched: true }
                QueuedDispatcher                      (serial per project)
                      ▼
@@ -125,7 +125,7 @@ GitHub push/PR ──▶ POST /v1/github/webhook          (no bearer auth; HMAC-
 | `repo`          | `"owner/name"`                                  | none (required)        | GitHub repository this project documents                         |
 | `events`        | array of `push` \| `pull_request`               | none (required)        | deliveries outside this set are acknowledged (200) and ignored   |
 | `strategy`      | `pr-comment` \| `viewer-refresh` \| `wiki-push` | none (required)        | where run output goes                                            |
-| `workspace_rev` | `"head"` or a revision id                       | `"head"`               | revision whose artifacts the run executes against                |
+| `workspace_rev` | `"head"` or a revision id                       | `"head"`               | finalized revision to run; `head` is the newest finalized one    |
 | `secret_env`    | `DOCSX_WEBHOOK_SECRET[_<SUFFIX>]`               | `DOCSX_WEBHOOK_SECRET` | which env var holds the HMAC secret (the secret is never stored) |
 | `enabled`       | boolean                                         | `true`                 | disabled configs acknowledge deliveries without dispatching      |
 | `plugin`        | `"<ns>:<name>"`                                 | none                   | publisher plugin (required for `wiki-push`)                      |
@@ -154,7 +154,7 @@ Before, stored with `PUT .../webhook-config`:
   "plugin_config": {
     "sources": ["/opt/docsxai/plugins/confluence"],
     "base_url": "https://acme.atlassian.net",
-    "space_key": "DOCS"
+    "space_id": "98310"
   }
 }
 ```
@@ -170,7 +170,7 @@ After, the same config:
   "secret_env": "DOCSX_WEBHOOK_SECRET_ACME",
   "plugin_config": {
     "base_url": "https://acme.atlassian.net",
-    "space_key": "DOCS"
+    "space_id": "98310"
   }
 }
 ```
@@ -198,14 +198,18 @@ Refresh tokens issued before this change expire 30 days after they were issued, 
 
 - **401** missing/invalid `X-Hub-Signature-256`, the configured secret env var is unset (fails closed), the payload is unparsable or has no `repository.full_name`, or the repository maps to no configured project. All of these return the same body, so the route doesn't say which repositories the backend serves. The repository match ignores case, because GitHub does (`Acme/Docs` finds a project configured as `acme/docs`).
 - **400** missing `X-GitHub-Delivery` on a correctly signed delivery.
-- **200** `{ dispatched: false, reason }` for filtered events / disabled configs; `{ duplicate: true }` for replayed delivery ids (last 100 remembered, store-backed).
+- **200** `{ dispatched: false, reason }` for filtered events / disabled configs. A `pull_request` delivery runs only for the actions `opened`, `reopened`, `synchronize` and `ready_for_review`; any other action, and a `push` that deletes its ref, is answered with `reason: "event-filtered"`. Also `{ duplicate: true }` for replayed delivery ids (last 100 remembered, store-backed).
 - **202** `{ delivery_id, project_id, dispatched: true }`: job queued; execution happens after the response, serialized per project.
 
 ### Output strategies
 
 - **`pr-comment`**: posts the run summary via GitHub REST, as an issue-comment on the PR (`pull_request` events) or a commit comment on the pushed head commit. Token: injected `tokenProvider` (installation-token wiring) or `GITHUB_APP_TOKEN` env.
-- **`viewer-refresh`**: re-renders the viewer (`docsxai render`) from the materialized workspace and records `index.html` as a content-addressed blob.
-- **`wiki-push`**: loads publisher plugins with the engine's plugin contract (`docsxai` manifest in the plugin's `package.json` + `register(api)` module) from the directories in `DOCSX_BACKEND_PLUGIN_DIRS`, calls the one named by `plugin` and reports its `PublishResult` into the run-history summary. The list is absolute paths separated by `:` (`;` on Windows); a relative entry, or a `register` module whose real path leaves its directory, fails the run. Run history then names the directory by its position in the list, with no path. Nothing in the webhook config or the materialised workspace names a directory, and `path:` entries in a workspace `docsxai.config.json` are ignored. Publisher code runs in the backend process, so list only plugins you trust. The publisher's `secretsEnv` holds only the variables named in `DOCSX_BACKEND_PUBLISHER_ENV` (empty when unset); the bundled publishers read their credentials (`CONFLUENCE_TOKEN`, `NOTION_TOKEN`, ...) from the process environment themselves.
+- **`viewer-refresh`**: re-renders the viewer (`docsxai render`) from the materialized workspace and stores its landing page, `index.html`, as a content-addressed blob. Only the landing page is stored; the rest of the viewer output is deleted with the temp workspace. The run summary gives the full sha256, which `GET /v1/blobs/:sha256` takes.
+- **`wiki-push`**: exports the workspace with `docsxai export adf` (same environment as the run) and hands the projection to a publisher plugin. Nothing is published when the run or the export fails. The export is one page for the project, or a page per flow with `"mode": "page-tree"` in `plugin_config`. It loads publisher plugins with the engine's plugin contract (`docsxai` manifest in the plugin's `package.json` + `register(api)` module) from the directories in `DOCSX_BACKEND_PLUGIN_DIRS`, calls the one named by `plugin` and reports its `PublishResult` into the run-history summary: page counts, the section and page id pairs (`page ids {"project":"123456"}`, cut at 1000 characters with a count of the rest) and, when the publisher reports a failure, its last warning. The list is absolute paths separated by `:` (`;` on Windows); a relative entry, or a `register` module whose real path leaves its directory, fails the run. Run history then names the directory by its position in the list, with no path. Nothing in the webhook config or the materialised workspace names a directory, and `path:` entries in a workspace `docsxai.config.json` are ignored. Publisher code runs in the backend process, so list only plugins you trust. The publisher's `secretsEnv` holds only the variables named in `DOCSX_BACKEND_PUBLISHER_ENV` (empty when unset); the bundled publishers read their credentials (`CONFLUENCE_TOKEN`, `NOTION_TOKEN`, ...) from the process environment themselves.
+
+The backend does not keep page ids between runs. `confluence:push` creates a page for every section missing from `page_map`, so after the first run copy the pairs from the run summary into `plugin_config.page_map`; later runs then update those pages. Step write-ups (`docs/<flow>/<step>.md`) are not part of a pushed revision, so a page published from a webhook has the headings and screenshots without that text.
+
+A run uses a finalized revision. `head` in `workspace_rev` is the newest finalized one, so a push that is still uploading is skipped. When the project has none, or `workspace_rev` names a revision that is not finalized, the run is recorded as failed with that reason. In the HTTP API `head` is still the newest revision, finalized or not.
 
 The materialized workspace has the layout `pull` writes: `flows/<name>.flow.yaml`, `docs/<flow>[/<variant>]/{annotations.json, screenshots/}`, `docs/{style.yaml, style.json, locators.yaml}` and `.docsxai.json` (with `app_url` from the project record when it has one), plus `webhook-job.json`. A file name outside what a workspace produces fails the job before the engine starts. The failed run in run history names the refused file; any other failure to lay out the workspace is recorded as `server file system error`, with no server path.
 
@@ -235,23 +239,23 @@ Everything below needs admin rights on the GitHub org and a public URL for the b
 
 ## Environment variables
 
-| Variable                             | Effect                                                                                                             |
-| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------ |
-| `DOCSX_DATA_DIR`                     | persist to this directory via `FsStore` (the `--data-dir=` flag / `dataDir` option take precedence)                |
-| `DOCSX_TOKEN`                        | the pre-issued CI bearer token; also the credential that auto-approves OAuth authorize requests                    |
-| `DOCSX_OAUTH_AUTO_APPROVE`           | `1` auto-approves OAuth authorize requests without a bearer (local dev / tests)                                    |
-| `DOCSX_CACHE_KEY`                    | client-side only: the base64 32-byte AES-256-GCM key for the auth-cache relay (the server never reads this)        |
-| `DOCSX_BACKEND_DENY_PRIVATE_APP_URL` | `1`, `true` or `yes` also refuses loopback and private-network `app_url` hosts and flow `navigate` targets         |
-| `DOCSX_EGRESS_GUARD`                 | passed to webhook runs as `1` unless set to `0`, `false` or `no`: the engine aborts requests to metadata addresses |
-| `DOCSX_EGRESS_DENY_PRIVATE`          | passed to webhook runs as `1` when `DOCSX_BACKEND_DENY_PRIVATE_APP_URL` is on and this is unset                    |
-| `DOCSX_WEBHOOK_SECRET`               | default GitHub webhook HMAC secret (per-project override via the config's `secret_env`)                            |
-| `DOCSX_ENGINE_BIN`                   | explicit path to the engine CLI the webhook runner spawns                                                          |
-| `DOCSX_BACKEND_PLUGIN_DIRS`          | absolute publisher plugin directories for `wiki-push`, separated by `:` (`;` on Windows)                           |
-| `DOCSX_BACKEND_PUBLISHER_ORIGINS`    | comma-separated `https://` origins a `plugin_config` URL key may name; unset refuses every URL key                 |
-| `DOCSX_BACKEND_PUBLISHER_ENV`        | comma-separated env var names passed to the publisher as `secretsEnv`; unset passes none                           |
-| `DOCSX_OAUTH_REFRESH_TTL_DAYS`       | refresh-token lifetime in days, a positive number (default `30`); a bad value stops the server at start            |
-| `GITHUB_APP_TOKEN`                   | GitHub token for the `pr-comment` strategy when no `tokenProvider` is injected                                     |
-| `PORT`                               | bin default port (flag `--port=` wins)                                                                             |
+| Variable                             | Effect                                                                                                                                   |
+| ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `DOCSX_DATA_DIR`                     | persist to this directory via `FsStore` (the `--data-dir=` flag / `dataDir` option take precedence)                                      |
+| `DOCSX_TOKEN`                        | the pre-issued CI bearer token; also the credential that auto-approves OAuth authorize requests; set but empty stops the server at start |
+| `DOCSX_OAUTH_AUTO_APPROVE`           | `1` auto-approves OAuth authorize requests without a bearer (local dev / tests)                                                          |
+| `DOCSX_CACHE_KEY`                    | client-side only: the base64 32-byte AES-256-GCM key for the auth-cache relay (the server never reads this)                              |
+| `DOCSX_BACKEND_DENY_PRIVATE_APP_URL` | `1`, `true` or `yes` also refuses loopback and private-network `app_url` hosts and flow `navigate` targets                               |
+| `DOCSX_EGRESS_GUARD`                 | passed to webhook runs as `1` unless set to `0`, `false` or `no`: the engine aborts requests to metadata addresses                       |
+| `DOCSX_EGRESS_DENY_PRIVATE`          | passed to webhook runs as `1` when `DOCSX_BACKEND_DENY_PRIVATE_APP_URL` is on and this is unset                                          |
+| `DOCSX_WEBHOOK_SECRET`               | default GitHub webhook HMAC secret (per-project override via the config's `secret_env`)                                                  |
+| `DOCSX_ENGINE_BIN`                   | explicit path to the engine CLI the webhook runner spawns                                                                                |
+| `DOCSX_BACKEND_PLUGIN_DIRS`          | absolute publisher plugin directories for `wiki-push`, separated by `:` (`;` on Windows)                                                 |
+| `DOCSX_BACKEND_PUBLISHER_ORIGINS`    | comma-separated `https://` origins a `plugin_config` URL key may name; unset refuses every URL key                                       |
+| `DOCSX_BACKEND_PUBLISHER_ENV`        | comma-separated env var names passed to the publisher as `secretsEnv`; unset passes none                                                 |
+| `DOCSX_OAUTH_REFRESH_TTL_DAYS`       | refresh-token lifetime in days, a positive number (default `30`); a bad value stops the server at start                                  |
+| `GITHUB_APP_TOKEN`                   | GitHub token for the `pr-comment` strategy when no `tokenProvider` is injected                                                           |
+| `PORT`                               | bin default port (flag `--port=` wins)                                                                                                   |
 
 ## License
 
