@@ -396,7 +396,7 @@ async function loadPublishers(env: NodeJS.ProcessEnv): Promise<Publishers> {
 /** The line an `export adf` failure explains itself on, without the follow-up command below it. */
 function exportFailureLine(output: string): string {
   const lines = output.split("\n").filter((l) => l.trim() !== "");
-  return (lines.findLast((l) => l.startsWith("export adf: ")) ?? lines.at(-1) ?? "").trim();
+  return (lines.filter((l) => l.startsWith("export adf: ")).at(-1) ?? lines.at(-1) ?? "").trim();
 }
 
 /** True for a regular file whose real path is under `dir`. */

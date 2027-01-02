@@ -198,7 +198,7 @@ Refresh tokens issued before this change expire 30 days after they were issued, 
 
 - **401** missing/invalid `X-Hub-Signature-256`, the configured secret env var is unset (fails closed), the payload is unparsable or has no `repository.full_name`, or the repository maps to no configured project. All of these return the same body, so the route doesn't say which repositories the backend serves. The repository match ignores case, because GitHub does (`Acme/Docs` finds a project configured as `acme/docs`).
 - **400** missing `X-GitHub-Delivery` on a correctly signed delivery.
-- **200** `{ dispatched: false, reason }` for filtered events / disabled configs. A `pull_request` delivery runs only for the actions `opened`, `reopened`, `synchronize` and `ready_for_review`; any other action, and a `push` that deletes its ref, is answered with `reason: "event-filtered"`. Also `{ duplicate: true }` for replayed delivery ids (last 100 remembered, store-backed).
+- **200** `{ dispatched: false, reason }` for filtered events / disabled configs. A `pull_request` delivery runs only for the actions `opened`, `reopened`, `synchronize` and `ready_for_review`; any other action, and a `push` that deletes its ref, is answered with `reason: "event-filtered"`. Replayed delivery ids get `{ duplicate: true }` (last 100 remembered, store-backed).
 - **202** `{ delivery_id, project_id, dispatched: true }`: job queued; execution happens after the response, serialized per project.
 
 ### Output strategies
