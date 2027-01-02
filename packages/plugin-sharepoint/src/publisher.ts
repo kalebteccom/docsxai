@@ -7,7 +7,9 @@
 // Idempotency: a `docsxai-manifest.json` file next to the pages records the sha256 and size of
 // every file this plugin wrote. A push compares the local sha256 of each file with the
 // manifest and uploads only what differs. An unchanged pack costs one read and zero writes.
-// The manifest is written last, so a push that fails midway is redone for the missing files.
+// The manifest is written before the first upload and after the last one (see manifest.ts), so a
+// push that stops midway is redone for the missing files. A file the manifest does not list is
+// never replaced, unless `force` is set.
 //
 // The bearer token is read from the environment variable named in `secretsEnv.token` and is
 // masked as `<SHAREPOINT_TOKEN>` in every error and log line.
@@ -38,12 +40,13 @@ import {
   DEFAULT_GRAPH_URL,
   GraphClient,
   type GraphClientOptions,
+  GraphHttpError,
   type GraphUrlOptions,
-  SHAREPOINT_DOMAINS,
 } from "./graph-client.js";
+import { FolderManifest, projectValue } from "./manifest.js";
 
-export const MANIFEST_FILE = "docsxai-manifest.json";
-const MANIFEST_SCHEMA = "docsxai/sharepoint-manifest@1";
+export { isSharePointUrl, MANIFEST_FILE } from "./manifest.js";
+
 const MAX_PROJECTION_BYTES = 32 * 1024 * 1024;
 
 export interface SharePointPublishConfig {
@@ -61,64 +64,14 @@ export interface SharePointPublishConfig {
   graph_base_url: string;
   /** Prefixed onto every page title. */
   title_prefix?: string;
-  /** Upload every file even when the manifest says it is unchanged. */
+  /** Upload every file even when the manifest says it is unchanged, replacing any file in the way. */
   force?: boolean;
-}
-
-interface ManifestEntry {
-  sha256: string;
-  size: number;
-  id?: string;
-  webUrl?: string;
+  /** Name of the pack this folder holds, kept in the manifest. A push with another name is refused. */
+  project?: string;
 }
 
 /** Options of the publisher itself, not of a publish call. */
 export type SharePointPublisherOptions = GraphUrlOptions & GraphClientOptions;
-
-/** True for an `https:` URL on a SharePoint domain, with no credentials. */
-export function isSharePointUrl(value: unknown): value is string {
-  if (typeof value !== "string" || value.length > 2048) return false;
-  let url: URL;
-  try {
-    url = new URL(value);
-  } catch {
-    return false;
-  }
-  return (
-    url.protocol === "https:" &&
-    !url.username &&
-    !url.password &&
-    SHAREPOINT_DOMAINS.some((d) => url.hostname === d || url.hostname.endsWith(`.${d}`))
-  );
-}
-
-const SHA256_HEX = /^[0-9a-f]{64}$/;
-
-/** Invalid manifest entries named in the log; the rest are counted in one line. */
-const MAX_MANIFEST_WARNINGS = 20;
-
-/** A manifest entry as the publisher wrote it, or null when anything about it is off. */
-function validEntry(value: unknown): ManifestEntry | null {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
-  const e = value as Record<string, unknown>;
-  if (typeof e["sha256"] !== "string" || !SHA256_HEX.test(e["sha256"])) return null;
-  if (typeof e["size"] !== "number" || !Number.isSafeInteger(e["size"]) || e["size"] < 0) {
-    return null;
-  }
-  if (e["id"] !== undefined && (typeof e["id"] !== "string" || e["id"].length > 256)) return null;
-  if (e["webUrl"] !== undefined && !isSharePointUrl(e["webUrl"])) return null;
-  return {
-    sha256: e["sha256"],
-    size: e["size"],
-    ...(e["id"] !== undefined ? { id: e["id"] } : {}),
-    ...(e["webUrl"] !== undefined ? { webUrl: e["webUrl"] } : {}),
-  };
-}
-
-interface Manifest {
-  schema: typeof MANIFEST_SCHEMA;
-  files: Record<string, ManifestEntry>;
-}
 
 function sha256Hex(input: string | Uint8Array): string {
   return createHash("sha256").update(input).digest("hex");
@@ -162,6 +115,10 @@ export function parseConfig(
   }
   const folder = parts.length > 0 ? parts : ["docsxai"];
   const prefix = singleLine(optionalString(raw, "title_prefix") ?? "");
+  const project = projectValue(
+    Object.hasOwn(raw, "project") ? raw["project"] : undefined,
+    "config.project",
+  );
   return {
     ...(driveId ? { drive_id: driveId } : {}),
     ...(siteId ? { site_id: siteId } : {}),
@@ -172,6 +129,7 @@ export function parseConfig(
     ),
     ...(prefix ? { title_prefix: prefix } : {}),
     ...(Object.hasOwn(raw, "force") && raw["force"] === true ? { force: true } : {}),
+    ...(project !== undefined ? { project } : {}),
   };
 }
 
@@ -197,53 +155,6 @@ async function loadProjection(ctx: PublisherContext): Promise<AdfProjection> {
   const parsed = JSON.parse(text) as unknown;
   if (!isProjection(parsed)) throw new Error(`sharepoint: ${p} is not an ADF projection`);
   return parsed;
-}
-
-async function readManifest(
-  client: GraphClient,
-  folder: string,
-  log: PluginLogger,
-): Promise<Manifest> {
-  const files: Record<string, ManifestEntry> = Object.create(null) as Record<string, ManifestEntry>;
-  const text = await client.readText(`${folder}/${MANIFEST_FILE}`);
-  if (text === null) return { schema: MANIFEST_SCHEMA, files };
-  const parsed = JSON.parse(text) as Partial<Manifest> | null;
-  if (
-    parsed === null ||
-    parsed.schema !== MANIFEST_SCHEMA ||
-    typeof parsed.files !== "object" ||
-    parsed.files === null ||
-    Array.isArray(parsed.files)
-  ) {
-    throw new Error(`sharepoint: ${folder}/${MANIFEST_FILE} is not a docsxai manifest`);
-  }
-  let dropped = 0;
-  for (const [rel, value] of Object.entries(parsed.files)) {
-    const entry = validEntry(value);
-    if (entry) {
-      files[rel] = entry;
-      continue;
-    }
-    dropped++;
-    if (dropped <= MAX_MANIFEST_WARNINGS) {
-      log.warn(
-        `manifest entry ${JSON.stringify(rel.slice(0, 80))} is not valid, uploading it again`,
-      );
-    }
-  }
-  if (dropped > MAX_MANIFEST_WARNINGS) {
-    log.warn(
-      `${dropped - MAX_MANIFEST_WARNINGS} more manifest entries are not valid, uploading them again`,
-    );
-  }
-  return { schema: MANIFEST_SCHEMA, files };
-}
-
-function manifestJson(manifest: Manifest): string {
-  const files = Object.fromEntries(
-    Object.entries(manifest.files).sort(([a], [b]) => (a < b ? -1 : 1)),
-  );
-  return `${JSON.stringify({ schema: manifest.schema, files }, null, 2)}\n`;
 }
 
 interface Upload {
@@ -314,8 +225,9 @@ function assertNoCollisions(documents: readonly AdfDocument[], folder: string): 
 async function uploadsFor(
   workspaceDir: string,
   doc: AdfDocument,
-  title: string,
+  titlePrefix = "",
 ): Promise<{ page: Upload; images: Upload[] }> {
+  const title = `${titlePrefix}${doc.title}`;
   // The page links each image by the path it is uploaded to.
   const paths = new Map(doc.attachments.map((att) => [att.fileName, imageName(att)]));
   const markdown = Buffer.from(`${titleLine(title)}\n\n${adfToMarkdown(doc.adf, paths)}\n`, "utf8");
@@ -340,6 +252,31 @@ async function uploadsFor(
     contentType: "text/markdown",
   };
   return { page, images };
+}
+
+/**
+ * Library-relative paths this push uploads, decided before any request that writes. Every file is
+ * read here and again when it is uploaded, which keeps one document in memory at a time.
+ */
+async function changedFiles(
+  workspaceDir: string,
+  documents: readonly AdfDocument[],
+  config: SharePointPublishConfig,
+  manifest: FolderManifest,
+): Promise<Set<string>> {
+  const changed = new Set<string>();
+  for (const doc of documents) {
+    const { page, images } = await uploadsFor(workspaceDir, doc, config.title_prefix);
+    for (const u of [...images, page]) {
+      if (config.force || manifest.entry(u.rel)?.sha256 !== u.sha256) changed.add(u.rel);
+    }
+  }
+  return changed;
+}
+
+/** True when Graph answered that it did not store the file. A 408 or a 5xx leaves that open. */
+function notStored(e: unknown): boolean {
+  return e instanceof GraphHttpError && e.status >= 400 && e.status < 500 && e.status !== 408;
 }
 
 export function createSharePointPublisher(
@@ -372,35 +309,44 @@ export function createSharePointPublisher(
           ? `drives/${encodeURIComponent(config.drive_id)}`
           : `sites/${encodeURIComponent(config.site_id!)}/drive`;
         const client = new GraphClient(config.graph_base_url, { root }, token, mask, options);
-        const manifest = await readManifest(client, config.folder, log);
+        const manifest = await FolderManifest.load(client, config, log);
+        const pending = await changedFiles(
+          ctx.workspaceDir,
+          projection.documents,
+          config,
+          manifest,
+        );
 
-        const sent = new Set<string>();
         const push = async (u: Upload): Promise<boolean> => {
-          const known = manifest.files[u.rel];
-          if (!config.force && known?.sha256 === u.sha256) return false;
-          if (sent.has(u.rel)) return false;
-          const item = await client.upload(`${config.folder}/${u.rel}`, u.data, u.contentType);
-          sent.add(u.rel);
-          manifest.files[u.rel] = {
-            sha256: u.sha256,
-            size: u.data.byteLength,
-            ...(typeof item.id === "string" && item.id.length <= 256 ? { id: item.id } : {}),
-            ...(isSharePointUrl(item.webUrl) ? { webUrl: item.webUrl } : {}),
-          };
+          if (!pending.delete(u.rel)) return false;
+          const target = `${config.folder}/${u.rel}`;
+          const conflict = config.force || manifest.wasListed(u.rel) ? "replace" : "fail";
+          try {
+            const item = await client.upload(target, u.data, u.contentType, conflict);
+            manifest.record(u.rel, u.sha256, u.data.byteLength, item);
+          } catch (e) {
+            if (notStored(e)) manifest.unmark(u.rel);
+            if (conflict === "fail" && e instanceof GraphHttpError && e.status === 409) {
+              throw new Error(
+                `sharepoint: ${target} already exists and is not in the docsxai manifest, move or rename it, or set config.force to replace it`,
+              );
+            }
+            throw e;
+          }
           return true;
         };
 
         const pages: PublishResult["pages"] = [];
         let failure: { error: unknown } | undefined;
         try {
+          await manifest.begin(pending);
           for (const doc of projection.documents) {
-            const title = `${config.title_prefix ?? ""}${doc.title}`;
-            const { page, images } = await uploadsFor(ctx.workspaceDir, doc, title);
-            const existed = manifest.files[page.rel] !== undefined;
+            const { page, images } = await uploadsFor(ctx.workspaceDir, doc, config.title_prefix);
             let wrote = false;
             for (const image of images) wrote = (await push(image)) || wrote;
             wrote = (await push(page)) || wrote;
-            const entry = manifest.files[page.rel]!;
+            const entry = manifest.entry(page.rel)!;
+            const existed = manifest.wasListed(page.rel);
             const action = !wrote ? "unchanged" : existed ? "updated" : "created";
             log.info(`section ${quoted(doc.section)}: ${action} (${config.folder}/${page.rel})`);
             pages.push({
@@ -412,17 +358,16 @@ export function createSharePointPublisher(
           }
         } catch (e) {
           failure = { error: e };
+          // Files the push never got to keep the entry they had.
+          for (const rel of pending) manifest.unmark(rel);
         }
         // The manifest still records what was uploaded before a failure. A failed manifest write
         // is logged and the error that stopped the push is the one reported.
-        if (sent.size > 0) {
-          try {
-            const body = Buffer.from(manifestJson(manifest), "utf8");
-            await client.upload(`${config.folder}/${MANIFEST_FILE}`, body, "application/json");
-          } catch (e) {
-            if (!failure) throw e;
-            log.error(`manifest write failed: ${singleLine((e as Error).message)}`);
-          }
+        try {
+          await manifest.save();
+        } catch (e) {
+          if (!failure) throw e;
+          log.error(`manifest write failed: ${singleLine((e as Error).message)}`);
         }
         if (failure) throw failure.error;
 

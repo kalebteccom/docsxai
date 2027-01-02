@@ -175,6 +175,23 @@ export interface DriveItem {
   webUrl?: string;
 }
 
+/**
+ * What an upload does when the path already holds a file: overwrite it, or answer 409. Graph reads
+ * it from the `@microsoft.graph.conflictBehavior` query parameter; its default for a PUT is replace.
+ */
+export type ConflictBehavior = "replace" | "fail";
+
+/** Graph answered with an error status. */
+export class GraphHttpError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+    this.name = "GraphHttpError";
+  }
+}
+
 export interface LibraryRef {
   /** `drives/{id}` for a library id, `sites/{id}/drive` for a site's default library. */
   root: string;
@@ -240,9 +257,9 @@ export class GraphClient {
     method: "GET" | "PUT",
     itemPath: string,
     timeoutMs: number,
-    body?: { data: Uint8Array; contentType: string },
+    body?: { data: Uint8Array; contentType: string; conflict: ConflictBehavior },
   ): Promise<{ res: Response; signal: AbortSignal }> {
-    const query = method === "PUT" ? "?@microsoft.graph.conflictBehavior=replace" : "";
+    const query = body ? `?@microsoft.graph.conflictBehavior=${body.conflict}` : "";
     for (let attempt = 0; ; attempt++) {
       const signal = AbortSignal.timeout(timeoutMs);
       let res: Response;
@@ -327,9 +344,10 @@ export class GraphClient {
   private async fail(method: string, itemPath: string, res: Response): Promise<never> {
     const text = await this.read(`${method} ${itemPath}`, res, MAX_ERROR_BYTES, true);
     // Masked before the cut, so a token that straddles character 500 is never half-shown.
-    throw new Error(
+    throw new GraphHttpError(
       this.mask(`sharepoint: ${method} ${itemPath} returned HTTP ${res.status}: `) +
         this.mask(text).slice(0, 500),
+      res.status,
     );
   }
 
@@ -355,9 +373,14 @@ export class GraphClient {
     return this.read(`GET ${itemPath}`, res, MAX_MANIFEST_BYTES);
   }
 
-  async upload(itemPath: string, data: Uint8Array, contentType: string): Promise<DriveItem> {
+  async upload(
+    itemPath: string,
+    data: Uint8Array,
+    contentType: string,
+    conflict: ConflictBehavior = "replace",
+  ): Promise<DriveItem> {
     const timeoutMs = this.uploadTimeoutMs;
-    const { res } = await this.send("PUT", itemPath, timeoutMs, { data, contentType });
+    const { res } = await this.send("PUT", itemPath, timeoutMs, { data, contentType, conflict });
     if (!res.ok) return this.fail("PUT", itemPath, res);
     const text = await this.read(`PUT ${itemPath}`, res, MAX_JSON_BYTES);
     try {

@@ -53,11 +53,16 @@ Passed as the publisher's `config`:
 | `folder`         | no         | Folder inside the library, `docsxai` by default. The first upload into a missing folder relies on Graph creating the parent folders from the path; that is untested against a live tenant, so create the folder first if the first push fails.                                                             |
 | `graph_base_url` | no         | Graph endpoint, `https://graph.microsoft.com/v1.0` by default. Must be `https` on a Microsoft Graph host (global, US, China and Germany clouds) with no port other than the default, no query or fragment, and the path `/v1.0` or `/beta`; plain http on loopback only under the publisher's test option. |
 | `title_prefix`   | no         | Prepended to every page title, e.g. `"[Docs] "`.                                                                                                                                                                                                                                                           |
-| `force`          | no         | `true` uploads every file even when the manifest says it is unchanged.                                                                                                                                                                                                                                     |
+| `force`          | no         | `true` uploads every file even when the manifest says it is unchanged, and replaces a file the plugin did not write.                                                                                                                                                                                       |
+| `project`        | no         | Name of the pack this folder holds, 1 to 100 characters on one line. See "One folder per pack".                                                                                                                                                                                                            |
 
 `graph_base_url` is checked against an allowlist of Graph hosts before any request, so the bearer token is only sent to one of them. Capabilities gate which plugins load and are matched as exact strings; the manifest declares every host in that allowlist and every SharePoint download domain, so the capability list matches what the code can reach.
 
 Graph answers a file read (`GET .../root:/<path>:/content`) with a redirect to a pre-authenticated download URL. A read follows exactly one hop, only when the `Location` is `https` on a subdomain of `sharepoint.com` (or the `.us`, `.cn` and `.de` domains), with no credentials and the default port, and it sends no `Authorization` header there. A second redirect, or a `Location` anywhere else, fails the read. Writes never follow a redirect. Every call has a deadline that covers the response body: 30 seconds for API calls, 120 seconds for uploads.
+
+## One folder per pack
+
+A folder has one manifest, so it holds one doc pack. Two packs pushed into the same folder would write over each other's pages. Give each pack its own `folder` and set `project` to a name for the pack, e.g. `"shop-docs"`. The first push stores the name in the manifest. From then on a push with another `project`, or with none, stops before it writes anything and names the project the folder belongs to. `force` does not change that. Setting `project` on a folder that was pushed without one adopts it with one manifest write. Use the same plugin version or a later one for every push: a version without `project` ignores the stored name and drops it when it writes the manifest.
 
 ## Layout
 
@@ -71,8 +76,12 @@ The result's `pages[]` entries carry `section`, `id` (the driveItem id), `url` (
 
 - the manifest is read once (one GET; absent means first push);
 - a file whose local sha256 equals the manifest entry is skipped, so an unchanged pack performs zero writes;
+- the manifest is written once before the first upload, with an empty hash for every file about to change, new files included;
 - a changed file is uploaded with `conflictBehavior=replace`, images first and the page second;
-- the manifest is written last, and only when something was uploaded, so a push that fails midway redoes the missing files on the next run.
+- a file the manifest does not list is uploaded with `conflictBehavior=fail`. If the path is taken, the push stops with a message that names the file, leaves that file as it is and does not list it. Move or rename it, or set `force` to replace it;
+- the manifest is written again at the end, so a push that stops midway is redone on the next run. A changed push costs two manifest writes, an unchanged one none.
+
+A manifest deleted by hand makes the next push stop on the first file it finds; `force` takes the folder over. A push that is killed after the first manifest write leaves its files listed, and the next push replaces whatever is at those paths.
 
 Document content is rendered as inert markdown: text, code spans, alt text and titles are escaped (a code span uses a backtick run longer than any inside it, a code fence likewise), titles and `title_prefix` lose newlines and control characters, links are kept only for `http`, `https` and `mailto` with parentheses, whitespace and brackets in the target percent-encoded, and heading levels are clamped to 1 to 6.
 
@@ -81,14 +90,14 @@ A page reports `updated` when its markdown or any of its images was uploaded. Th
 ## Caveats
 
 - Every file goes up as one simple upload (`PUT .../content`); there is no resumable upload session. The plugin does not check Graph's simple-upload size limit, so a screenshot over it fails with Graph's masked response. Screenshots are capped at 64 MiB on read.
-- There is no retry on Graph throttling (HTTP 429). A throttled push fails with the masked response and can be re-run; the manifest keeps the files already uploaded.
-- No live tenant run has happened. Two things are assumptions about Graph that the in-process fake server models and nothing has confirmed: that a file read answers with a redirect to a pre-authenticated download URL, and that an upload creates missing parent folders.
+- A request Graph throttles (HTTP 429) is retried up to five times, waiting as long as `Retry-After` says (one second doubling without it), 30 seconds at most per wait. After that the push fails with the masked response and can be re-run; the manifest keeps the files already uploaded.
+- No live tenant run has happened. Three things are assumptions about Graph that the in-process fake server models and nothing has confirmed: that a file read answers with a redirect to a pre-authenticated download URL, that an upload creates missing parent folders, and that an upload with `conflictBehavior=fail` to a taken path answers 409.
 - Markdown escaping is cosmetic. Text is escaped for inline syntax and for the characters that open a block at the head of a line, but not for `&entity;` references or for the leading indent that makes an indented code block, so a step that contains `&amp;` or four leading spaces can render differently from its source.
 - The plugin is in-process and unsandboxed, like every docsxai plugin. `trust: "<publisher>"` is a review signal.
 
 ## Tests
 
-`pnpm test` (after `pnpm -r build`, because the runtime-load test resolves the built package through the engine's real `resolvePlugins`). The suite runs an in-process fake Graph server on loopback, with no real network and no credentials. It asserts: a second push of the same pack performs zero writes; a prose change rewrites one page and the manifest; a changed screenshot re-uploads that image only; images arrive byte for byte; the token never appears in logs, errors or results (an error body is masked before it is cut); a manifest read follows one redirect to a download URL without the bearer token, and a redirect to another host, to plain http, to a URL with credentials or a port, or a second redirect, is refused; a stalled call, upload or response body ends in a timeout; colliding section and image names fail before any request; code spans, links, titles, alt text and heading levels are neutralised; and the manifest declares exactly the eight `egress:` capabilities listed above, one for every Graph host and SharePoint download domain the code accepts.
+`pnpm test` (after `pnpm -r build`, because the runtime-load test resolves the built package through the engine's real `resolvePlugins`). The suite runs an in-process fake Graph server on loopback, with no real network and no credentials. It asserts: a second push of the same pack performs zero writes; a prose change rewrites one page and the manifest; a push that stops midway is redone; a file the plugin did not write stays as it is; a folder that belongs to another project is refused before any write; a 429 is retried after `Retry-After`; a changed screenshot re-uploads that image only; images arrive byte for byte; the token never appears in logs, errors or results (an error body is masked before it is cut); a manifest read follows one redirect to a download URL without the bearer token, and a redirect to another host, to plain http, to a URL with credentials or a port, or a second redirect, is refused; a stalled call, upload or response body ends in a timeout; colliding section and image names fail before any request; code spans, links, titles, alt text and heading levels are neutralised; and the manifest declares exactly the eight `egress:` capabilities listed above, one for every Graph host and SharePoint download domain the code accepts.
 
 ## License
 

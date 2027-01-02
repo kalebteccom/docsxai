@@ -8,8 +8,9 @@
 // Idempotency: the manifest records the content hash of every card and the hash and hosted URL of
 // every image. A push uploads only images whose bytes changed, writes only cards whose rendered
 // content, title, share status or collection changed, and writes the manifest only when something
-// was written. An unchanged pack costs a search, a read of the manifest card and zero writes. The
-// manifest is written last, so a push that fails midway is redone for the missing parts.
+// was written. An unchanged pack costs a search, a read of the manifest card and zero writes.
+// The manifest is saved before the first card write, after every created card and at the end (see
+// manifest-card.ts), so a push that stops midway is redone for the missing parts.
 //
 // The user email and token are read from the environment variables named in `secretsEnv.email` and
 // `secretsEnv.token` and are masked in every error and log line.
@@ -25,21 +26,10 @@ import {
   resolveWorkspacePathReal,
 } from "@docsxai/engine";
 import { adfToHtml, imageAlts, quoted, safeName, singleLine } from "./adf-html.js";
-import { type GuruPublishConfig, maskSecrets, parseConfig } from "./config.js";
-import {
-  type CardBody,
-  GuruClient,
-  type GuruClientOptions,
-  type GuruUrlOptions,
-} from "./guru-client.js";
-import {
-  cardUrl,
-  emptyManifest,
-  type Manifest,
-  MANIFEST_TITLE,
-  manifestToHtml,
-  parseManifestHtml,
-} from "./manifest.js";
+import { cardBody, type GuruPublishConfig, maskSecrets, parseConfig } from "./config.js";
+import { GuruClient, type GuruClientOptions, type GuruUrlOptions } from "./guru-client.js";
+import { cardUrl, type Manifest, MANIFEST_TITLE, validKey } from "./manifest.js";
+import { ManifestCard } from "./manifest-card.js";
 import { readRegularFile } from "./read-file.js";
 
 /** Options of the publisher itself, not of a publish call. */
@@ -85,18 +75,27 @@ function sectionKey(section: string): string {
   return section === "project" ? "index" : safeName(section);
 }
 
+/** Refuses a name the manifest would not read back. `safeName` leaves only the length to check. */
+function assertKeyFits(what: string, name: string, key: string): void {
+  if (validKey(key)) return;
+  throw new Error(
+    `guru: ${what} ${quoted(`${name.slice(0, 80)}...`)} has a name over 200 characters, shorten it`,
+  );
+}
+
 /**
  * Refuses a projection whose cards would share an identity: two sections with one manifest key
  * (`a b` and `a-b`), which would share a card, a section titled like the manifest card, which a
  * later push would take for it, and two different screenshots with one safe name, which would
- * share an upload. A name `safeName` refuses (a section, a screenshot, an image link) fails here
- * too. Runs before any request, so a bad pack never leaves a half-written collection behind.
+ * share an upload. A name `safeName` refuses (a section, a screenshot, an image link) and a name
+ * too long for a manifest key fail here too. Runs before any request, so a bad pack never leaves a half-written collection behind.
  */
 function assertDistinctSections(documents: readonly AdfDocument[], titlePrefix?: string): void {
   const keys = new Map<string, string>();
   const images = new Map<string, { source: string; fileName: string }>();
   for (const doc of documents) {
     const key = sectionKey(doc.section);
+    assertKeyFits("section", doc.section, key);
     const other = keys.get(key);
     if (other !== undefined) {
       throw new Error(
@@ -112,6 +111,7 @@ function assertDistinctSections(documents: readonly AdfDocument[], titlePrefix?:
     for (const alt of imageAlts(doc.adf)) safeName(alt);
     for (const att of doc.attachments) {
       const name = safeName(att.fileName);
+      assertKeyFits("screenshot", att.fileName, name);
       const source = `${att.fileName}\0${att.sourcePath}`;
       const known = images.get(name);
       if (known !== undefined && known.source !== source) {
@@ -122,47 +122,6 @@ function assertDistinctSections(documents: readonly AdfDocument[], titlePrefix?:
       images.set(name, { source, fileName: att.fileName });
     }
   }
-}
-
-interface LoadedManifest {
-  manifest: Manifest;
-  /** Id of the card holding it, when one exists. */
-  cardId?: string;
-}
-
-/** The manifest card: pinned by `manifest_card_id`, else the one card with the manifest title. */
-async function loadManifest(
-  client: GuruClient,
-  config: GuruPublishConfig,
-  log: PluginLogger,
-): Promise<LoadedManifest> {
-  let cardId = config.manifest_card_id;
-  if (!cardId) {
-    const hits = (await client.searchCards(MANIFEST_TITLE)).filter(
-      (c) => c.preferredPhrase === MANIFEST_TITLE && c.collection?.id === config.collection_id,
-    );
-    if (hits.length > 1) {
-      throw new Error(
-        `guru: ${hits.length} cards titled "${MANIFEST_TITLE}" in the collection, delete the extra ones or set config.manifest_card_id`,
-      );
-    }
-    cardId = hits[0]?.id;
-  }
-  if (!cardId) return { manifest: emptyManifest() };
-  const card = await client.getCard(cardId);
-  if (!card) {
-    if (config.manifest_card_id) throw new Error(`guru: manifest card ${cardId} does not exist`);
-    return { manifest: emptyManifest() };
-  }
-  if (card.collection?.id !== config.collection_id) {
-    throw new Error(`guru: manifest card ${cardId} is not in collection ${config.collection_id}`);
-  }
-  const manifest = parseManifestHtml(
-    card.content ?? "",
-    (m) => log.warn(m),
-    `manifest card ${cardId}`,
-  );
-  return { manifest, cardId };
 }
 
 interface Image {
@@ -183,6 +142,48 @@ async function readImages(workspaceDir: string, doc: AdfDocument): Promise<Image
     images.push({ name: safeName(att.fileName), data, sha256: sha256Hex(data) });
   }
   return images;
+}
+
+/** A document as the card it becomes, and the hash that decides whether the card is written. */
+function renderCard(
+  doc: AdfDocument,
+  config: GuruPublishConfig,
+  links: ReadonlyMap<string, string>,
+): { title: string; html: string; sha256: string } {
+  const title = cardTitle(config.title_prefix, doc.title);
+  const html = adfToHtml(doc.adf, (name) => links.get(name));
+  const sha256 = sha256Hex(
+    JSON.stringify([title, config.share_status, config.collection_id, html]),
+  );
+  return { title, html, sha256 };
+}
+
+/**
+ * Manifest keys of the sections this push writes, decided before any request that writes. A new
+ * upload gets a new URL, so a section with a changed image always changes. Every file is read here
+ * and again when it is uploaded, which keeps one document's images in memory at a time.
+ */
+async function changedSections(
+  workspaceDir: string,
+  documents: readonly AdfDocument[],
+  config: GuruPublishConfig,
+  manifest: Manifest,
+): Promise<Set<string>> {
+  const changed = new Set<string>();
+  for (const doc of documents) {
+    const key = sectionKey(doc.section);
+    const links = new Map<string, string>();
+    let same = config.force !== true;
+    for (const image of await readImages(workspaceDir, doc)) {
+      const known = manifest.images[image.name];
+      if (known?.sha256 === image.sha256) links.set(image.name, known.link);
+      else same = false;
+    }
+    if (!same || manifest.pages[key]?.sha256 !== renderCard(doc, config, links).sha256) {
+      changed.add(key);
+    }
+  }
+  return changed;
 }
 
 export function createGuruPublisher(options: GuruPublisherOptions = {}): PublisherPlugin {
@@ -222,47 +223,23 @@ export function createGuruPublisher(options: GuruPublisherOptions = {}): Publish
         const projection = await loadProjection(ctx);
         assertDistinctSections(projection.documents, config.title_prefix);
         const client = new GuruClient(config.base_url, email, token, mask, options);
-        const { manifest, cardId: manifestCardId } = await loadManifest(client, config, log);
+        const state = await ManifestCard.load(client, config, log);
+        const { manifest } = state;
+        const changed = await changedSections(
+          ctx.workspaceDir,
+          projection.documents,
+          config,
+          manifest,
+        );
 
-        const cardBody = (title: string, html: string): CardBody => ({
-          preferredPhrase: title,
-          content: html,
-          shareStatus: config.share_status,
-          collection: { id: config.collection_id },
-        });
-
-        let dirty = false;
         let unverifiableWarned = false;
         const pages: PublishResult["pages"] = [];
         let failure: { error: unknown } | null = null;
         try {
           for (const doc of projection.documents) {
-            const title = cardTitle(config.title_prefix, doc.title);
             const key = sectionKey(doc.section);
-
-            const links = new Map<string, string>();
-            for (const image of await readImages(ctx.workspaceDir, doc)) {
-              const known = manifest.images[image.name];
-              if (!config.force && known?.sha256 === image.sha256) {
-                links.set(image.name, known.link);
-                continue;
-              }
-              const link = await client.uploadAttachment(image.name, image.data, "image/png");
-              manifest.images[image.name] = {
-                sha256: image.sha256,
-                size: image.data.byteLength,
-                link,
-              };
-              links.set(image.name, link);
-              dirty = true;
-            }
-
-            const html = adfToHtml(doc.adf, (name) => links.get(name));
-            const sha256 = sha256Hex(
-              JSON.stringify([title, config.share_status, config.collection_id, html]),
-            );
             const known = manifest.pages[key];
-            if (!config.force && known?.sha256 === sha256) {
+            if (known && !changed.has(key)) {
               log.info(`section ${quoted(doc.section)}: unchanged (card ${known.cardId})`);
               pages.push({
                 id: known.cardId,
@@ -273,15 +250,33 @@ export function createGuruPublisher(options: GuruPublisherOptions = {}): Publish
               continue;
             }
 
+            const links = new Map<string, string>();
+            for (const image of await readImages(ctx.workspaceDir, doc)) {
+              const uploaded = manifest.images[image.name];
+              if (!config.force && uploaded?.sha256 === image.sha256) {
+                links.set(image.name, uploaded.link);
+                continue;
+              }
+              const link = await client.uploadAttachment(image.name, image.data, "image/png");
+              state.recordImage(image.name, {
+                sha256: image.sha256,
+                size: image.data.byteLength,
+                link,
+              });
+              links.set(image.name, link);
+            }
+            const { title, html, sha256 } = renderCard(doc, config, links);
+
+            await state.prepare(changed);
             let existing = known ? await client.getCard(known.cardId) : null;
             // The card id comes from a manifest anyone with edit rights on that card can change, so a
             // card is only updated when it is in the target collection and is not the manifest itself.
             if (
               existing &&
               known &&
-              (existing.collection?.id !== config.collection_id || existing.id === manifestCardId)
+              (existing.collection?.id !== config.collection_id || state.isCard(existing.id))
             ) {
-              if (existing.collection === undefined && existing.id !== manifestCardId) {
+              if (existing.collection === undefined && !state.isCard(existing.id)) {
                 // Fail closed all the same: without the collection the card cannot be verified, so a
                 // new card is created on every push until Guru returns the field. Say so once.
                 if (!unverifiableWarned) {
@@ -297,7 +292,7 @@ export function createGuruPublisher(options: GuruPublisherOptions = {}): Publish
               }
               existing = null;
             }
-            const body = cardBody(title, html);
+            const body = cardBody(config, title, html);
             const card = existing
               ? await client.updateCard(existing.id, {
                   ...body,
@@ -306,8 +301,7 @@ export function createGuruPublisher(options: GuruPublisherOptions = {}): Publish
                 })
               : await client.createCard(body);
             const url = cardUrl(card.slug);
-            manifest.pages[key] = { cardId: card.id, sha256, ...(url ? { url } : {}) };
-            dirty = true;
+            state.recordPage(key, { cardId: card.id, sha256, ...(url ? { url } : {}) });
             const action = existing ? "updated" : "created";
             log.info(`section ${quoted(doc.section)}: ${action} (card ${card.id})`);
             pages.push({
@@ -316,27 +310,18 @@ export function createGuruPublisher(options: GuruPublisherOptions = {}): Publish
               action,
               section: doc.section,
             });
+            if (!existing) await state.save();
           }
         } catch (e) {
           failure = { error: e };
         }
         // The manifest still records what was written before a failure. Each call is bounded by the
         // client timeout, and a failed manifest write never hides the error that stopped the push.
-        if (dirty) {
-          try {
-            const body = cardBody(MANIFEST_TITLE, manifestToHtml(manifest));
-            if (manifestCardId) {
-              await client.updateCard(manifestCardId, body);
-            } else {
-              const created = await client.createCard(body);
-              log.info(
-                `manifest card ${created.id} created, set config.manifest_card_id to skip the search for it`,
-              );
-            }
-          } catch (e) {
-            if (!failure) throw e;
-            log.error(`manifest write failed: ${(e as Error).message}`);
-          }
+        try {
+          await state.save();
+        } catch (e) {
+          if (!failure) throw e;
+          log.error(`manifest write failed: ${(e as Error).message}`);
         }
         if (failure) throw failure.error;
 

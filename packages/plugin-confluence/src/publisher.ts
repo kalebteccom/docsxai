@@ -5,8 +5,9 @@
 // built-in `fetch`. Idempotent by content hash: every published page carries a
 // `docsxai-content-sha` content-property holding the sha256 of its projected content (title +
 // ADF + attachment shas). Re-publishing an unchanged projection reads that property, sees a
-// match, and performs ZERO mutations, no version bumps, no attachment uploads. Page identity is the `{ section → pageId }` map the
-// caller passes in `config.page_map`; the result's `pages[]` entries echo `section` so the
+// match, and performs ZERO mutations, no version bumps, no attachment uploads. Before an update
+// the property is set to a pending marker, which no hash equals, so an update that stops midway is
+// redone by the next publish. Page identity is the `{ section → pageId }` map the caller passes in `config.page_map`; the result's `pages[]` entries echo `section` so the
 // caller can persist the updated map.
 //
 // The API token is masked as `<CONFLUENCE_TOKEN>` (and its Basic-auth encoding likewise) in
@@ -63,6 +64,8 @@ export class ConfluencePublishError extends Error {
 }
 
 export const CONTENT_SHA_PROPERTY = "docsxai-content-sha";
+/** Value of {@link CONTENT_SHA_PROPERTY} while an update of the page is under way. */
+export const PENDING_CONTENT_SHA = "pending";
 const SHA_COMMENT_PREFIX = "docsxai-sha256:";
 const MAX_PROJECTION_BYTES = 32 * 1024 * 1024;
 
@@ -291,6 +294,13 @@ async function publishDocument(opts: {
     const current = await client.getPage(knownId);
     const remote = await client.listAttachments(knownId);
     const remoteByName = new Map(remote.map((a) => [a.title, a]));
+    // Marked before the first upload, which already changes what the page shows. The page version
+    // can't stand in for the marker: an edit made by hand raises it too, and such an edit stays.
+    let property = existing;
+    if (existing && existing.value !== PENDING_CONTENT_SHA) {
+      await client.updateContentProperty(knownId, existing, PENDING_CONTENT_SHA);
+      property = { ...existing, version: { number: existing.version.number + 1 } };
+    }
     const fileIdByName = new Map<string, string>();
     for (const att of attachments) {
       const found = remoteByName.get(att.fileName);
@@ -314,7 +324,7 @@ async function publishDocument(opts: {
       version: current.version.number + 1,
       adf: patchMediaIds(adf, fileIdByName, knownId),
     });
-    if (existing) await client.updateContentProperty(knownId, existing, contentSha);
+    if (property) await client.updateContentProperty(knownId, property, contentSha);
     else await client.createContentProperty(knownId, CONTENT_SHA_PROPERTY, contentSha);
     log.info(`section "${section}": updated page ${knownId}`);
     return { page: { id: knownId, url: pageUrl(knownId), action: "updated", section } };

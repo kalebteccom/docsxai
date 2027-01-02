@@ -31,8 +31,13 @@ Passed as the publisher's `config`:
 | `share_status`     | no       | `TEAM` (default) or `PRIVATE`. `TEAM` shows the cards to the collection's members.                                             |
 | `force`            | no       | `true` writes every card and image even when the manifest says it is unchanged.                                                |
 | `manifest_card_id` | no       | Id of the manifest card. The plugin logs it after the first push, and passing it back skips the search that finds it by title. |
+| `project`          | no       | Name of the pack this collection holds, 1 to 100 characters on one line. See "One collection per pack".                        |
 
 `base_url` is pinned: `https` on `api.getguru.com`, default port, path `/api/v1`, no credentials, query or fragment. Anything else fails before the first request, so the credentials cannot be sent to another host through config. Plain `http` on a loopback host is accepted only through a constructor option of `createGuruPublisher` that tests use against the fake server. Config cannot set it. Capabilities gate which plugins load and are a review signal, not a network sandbox.
+
+## One collection per pack
+
+A collection has one manifest card, so it holds one doc pack. Two packs pushed into the same collection would write over each other's cards. Give each pack its own collection and set `project` to a name for the pack, e.g. `"shop-docs"`. The first push stores the name in the manifest. From then on a push with another `project`, or with none, stops before it writes anything and names the project the collection belongs to. `force` does not change that. Setting `project` on a collection that was pushed without one adopts it with one manifest write. Use the same plugin version or a later one for every push: a version without `project` ignores the stored name and drops it when it writes the manifest.
 
 ## Design decisions
 
@@ -48,7 +53,10 @@ Passed as the publisher's `config`:
 - an image whose bytes hash like the manifest entry keeps its hosted URL and is not uploaded again;
 - a card whose hash equals the manifest entry is skipped, so an unchanged pack performs zero writes;
 - a changed card is updated in place, a new one is created;
-- the manifest card is written last, and only when something was written, so a push that fails midway redoes the missing parts.
+- a section or screenshot name over 200 characters, the longest the manifest holds, is refused before the first request;
+- the manifest card is saved before the first page card is written: created when it is missing, otherwise updated once with an empty hash for every card about to change. It is saved again after each created card and at the end when something is left to record. A push that stops midway is redone by the next one, and it finds the cards already created.
+
+Writes per push, images aside: nothing for an unchanged pack, 1 + 2N for a first push of N cards, N + 2 to update N cards. When the manifest card cannot be created, no page card is. If Guru creates a page card and the connection drops before its answer arrives, the next push creates that card again.
 
 A manifest card that does not parse as a docsxai manifest stops the push with an error, so a hand-edited state card never makes the plugin start over and duplicate every card. A single damaged entry is repaired and logged (at most 20 named, the rest counted): a page entry keeps its card id and costs one update, an image entry costs one upload.
 
@@ -61,7 +69,7 @@ For `single` mode: one card with all flows and the images. For `page-tree` mode:
 ## Hardening
 
 - Redirects are an error on every request, so credentials never follow a `Location` header.
-- Every request has a timeout that also covers reading the response body: 30 s for API calls, 120 s for an attachment upload. The manifest write after the card loop is bounded the same way, and when it fails after another error, that first error is the one the push reports and the manifest failure is logged. A push that hit no other error fails on a manifest write that times out.
+- Every request has a timeout that also covers reading the response body: 30 s for API calls, 120 s for an attachment upload. The closing manifest write is bounded the same way, and when it fails after another error, that first error is the one the push reports and the manifest failure is logged. A push that hit no other error fails on a manifest write that times out.
 - JSON responses are capped at 8 MiB and error bodies at 64 KiB, whether or not Guru sends a `Content-Length`. Search follows at most 5 pages, and only links on the validated origin and API path.
 - Attachment paths must resolve inside the workspace. The read refuses a symlink in the last component, a FIFO or any non-regular file, caps the bytes actually read at 64 MiB, and hashes the bytes it read, not the `sha256` the projection claims.
 - File names are reduced to `[A-Za-z0-9._-]`, and an all-dot name (`.`, `..`) is an error.
@@ -79,11 +87,11 @@ Checked against the Guru developer docs, not against a live Guru account. A firs
 - The `Link` header's `rel` for the next search page is not documented. The reader accepts any `rel` containing `next`.
 - The web URL shape `https://app.getguru.com/card/<slug>`. The field `slug` is documented, the URL built from it is not.
 - Passing `collection: { id }` on update. The docs mark only `content` and `preferredPhrase` as required there.
-- Rate limits are not documented, and 30 s and 120 s are the plugin's own limits. There is no retry: a throttled push fails with the masked response and can be re-run, and the manifest keeps what was already written.
+- Rate limits are not documented, and 30 s and 120 s are the plugin's own limits. A request answered with HTTP 429 is retried up to five times, waiting as long as `Retry-After` says (one second doubling without it), 30 s at most per wait. After that the push fails with the masked response and can be re-run, and the manifest keeps what was already written.
 
 ## Tests
 
-`pnpm test` (after `pnpm -r build`, because the runtime-load test resolves the built package through the engine's real `resolvePlugins`). The suite runs an in-process fake Guru server on loopback, with no real network and no credentials. It asserts: a second push of the same pack performs zero writes; a changed card is updated in place with one write plus the manifest; images arrive byte for byte and are embedded by hosted URL; tags survive an update; the token, email and encoded header never appear in logs, errors, results or stored cards; the capability declaration is exactly `["egress:api.getguru.com"]`; the base URL allowlist; redirects on writes are refused; responses over the cap are refused; and attachment reads stay in the workspace.
+`pnpm test` (after `pnpm -r build`, because the runtime-load test resolves the built package through the engine's real `resolvePlugins`). The suite runs an in-process fake Guru server on loopback, with no real network and no credentials. It asserts: a second push of the same pack performs zero writes; a changed card is updated in place with one write plus the manifest before and after it; a push that stops midway is redone without a second card; a collection that belongs to another project is refused before any write; a 429 is retried after `Retry-After`; images arrive byte for byte and are embedded by hosted URL; tags survive an update; the token, email and encoded header never appear in logs, errors, results or stored cards; the capability declaration is exactly `["egress:api.getguru.com"]`; the base URL allowlist; redirects on writes are refused; responses over the cap are refused; and attachment reads stay in the workspace.
 
 ## License
 

@@ -55,6 +55,9 @@ export interface FakeConfluence {
   failEchoingToken: boolean;
   /** When true, every v1 attachment upload answers 500 (the page itself is already created). */
   failAttachmentUploads: boolean;
+  /** Called with `METHOD /path` of every request; a returned answer is sent instead of the real one. */
+  intercept:
+    ((request: string) => { status: number; headers?: Record<string, string> } | undefined) | null;
   /** Count of POSTs to the read-only v2 attachments resource (each one got a 405). */
   v2UploadAttempts: number;
   /** Optional page size for paginated attachment listings (sets `_links.next`). */
@@ -134,6 +137,7 @@ export async function startFakeConfluence(): Promise<FakeConfluence> {
     attachments,
     failEchoingToken: false,
     failAttachmentUploads: false,
+    intercept: null,
     v2UploadAttempts: 0,
     close: async () => {},
   };
@@ -162,6 +166,12 @@ export async function startFakeConfluence(): Promise<FakeConfluence> {
 
       const url = new URL(req.url!, "http://localhost");
       const body = await readBody(req);
+      const answer = state.intercept?.(`${req.method} ${url.pathname}`);
+      if (answer) {
+        res.writeHead(answer.status, { "content-type": "application/json", ...answer.headers });
+        res.end("{}");
+        return;
+      }
       const segments = url.pathname.split("/").filter(Boolean); // wiki api v2 pages ...
 
       // POST /wiki/api/v2/pages
@@ -329,6 +339,10 @@ export async function startFakeConfluence(): Promise<FakeConfluence> {
               value: unknown;
               version: { number: number };
             };
+            if (parsed.version.number !== prop.version.number + 1) {
+              sendJson(409, { message: `property version conflict: have ${prop.version.number}` });
+              return;
+            }
             prop.value = parsed.value;
             prop.version = { number: parsed.version.number };
             counts.propertyWrites++;

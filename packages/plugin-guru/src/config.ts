@@ -3,10 +3,12 @@
 import { singleLine } from "./adf-html.js";
 import {
   assertGuruBaseUrl,
+  type CardBody,
   DEFAULT_GURU_URL,
   type GuruUrlOptions,
   ID_PATTERN,
 } from "./guru-client.js";
+import { isProjectName } from "./manifest.js";
 
 export type ShareStatus = "TEAM" | "PRIVATE";
 
@@ -26,6 +28,8 @@ export interface GuruPublishConfig {
   force?: boolean;
   /** Id of the manifest card; skips the search that finds it by title. */
   manifest_card_id?: string;
+  /** Name of the pack this collection holds, kept in the manifest. A push with another name is refused. */
+  project?: string;
 }
 
 function optionalString(raw: Record<string, unknown>, key: string): string | undefined {
@@ -42,6 +46,14 @@ function optionalId(raw: Record<string, unknown>, key: string): string | undefin
   return v;
 }
 
+function projectName(raw: Record<string, unknown>): string | undefined {
+  const v = Object.hasOwn(raw, "project") ? raw["project"] : undefined;
+  if (v === undefined || isProjectName(v)) return v;
+  throw new Error(
+    "guru: config.project must be 1 to 100 characters on one line, with no space at either end",
+  );
+}
+
 export function parseConfig(
   raw: Record<string, unknown>,
   options: GuruUrlOptions = {},
@@ -54,6 +66,7 @@ export function parseConfig(
   }
   const prefix = singleLine(optionalString(raw, "title_prefix") ?? "");
   const manifestId = optionalId(raw, "manifest_card_id");
+  const project = projectName(raw);
   return {
     collection_id: collection,
     base_url: assertGuruBaseUrl(optionalString(raw, "base_url") ?? DEFAULT_GURU_URL, options),
@@ -61,6 +74,17 @@ export function parseConfig(
     ...(prefix ? { title_prefix: prefix } : {}),
     ...(Object.hasOwn(raw, "force") && raw["force"] === true ? { force: true } : {}),
     ...(manifestId ? { manifest_card_id: manifestId } : {}),
+    ...(project !== undefined ? { project } : {}),
+  };
+}
+
+/** The body of a create or update in the configured collection. */
+export function cardBody(config: GuruPublishConfig, title: string, html: string): CardBody {
+  return {
+    preferredPhrase: title,
+    content: html,
+    shareStatus: config.share_status,
+    collection: { id: config.collection_id },
   };
 }
 

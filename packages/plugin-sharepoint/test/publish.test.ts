@@ -113,7 +113,7 @@ describe("sharepoint publisher: idempotency (fake Graph)", () => {
     expect(run1.ok).toBe(true);
     expect(run1.pages.map((p) => [p.section, p.action])).toEqual([["project", "created"]]);
     expect(run1.pages[0]!.url).toContain("docsxai/index.md");
-    expect(server.writes).toBe(4); // 2 images + index.md + manifest
+    expect(server.writes).toBe(5); // 2 images + index.md + manifest before and after
     expect([...server.files.keys()].sort()).toEqual([
       `docsxai/${MANIFEST_FILE}`,
       "docsxai/images/checkout--step-1.png",
@@ -144,7 +144,7 @@ describe("sharepoint publisher: idempotency (fake Graph)", () => {
     ]);
     expect(text("docsxai/index.md")).toMatch(/^# \\\[Docs\\\] Shop docs\n/);
     const baseline = server.writes;
-    expect(baseline).toBe(6); // 2 images + 3 pages + manifest
+    expect(baseline).toBe(7); // 2 images + 3 pages + manifest before and after
 
     await fs.writeFile(
       path.join(dir, "docs", "checkout", "step-1.md"),
@@ -158,7 +158,7 @@ describe("sharepoint publisher: idempotency (fake Graph)", () => {
       ["checkout", "updated"],
       ["login", "unchanged"],
     ]);
-    expect(server.writes - baseline).toBe(2); // checkout.md + manifest
+    expect(server.writes - baseline).toBe(3); // checkout.md + manifest before and after
     expect(text("docsxai/checkout.md")).toContain("with new copy.");
 
     const settled = server.writes;
@@ -182,7 +182,7 @@ describe("sharepoint publisher: idempotency (fake Graph)", () => {
     const changed = await projectDocPackToAdf({ workspaceDir: dir });
     const run2 = await publisher.publish(makeCtx(dir, changed, log));
     expect(run2.pages.map((p) => p.action)).toEqual(["updated"]);
-    expect(server.writes - baseline).toBe(2); // one image + manifest, index.md bytes are identical
+    expect(server.writes - baseline).toBe(3); // one image + manifest twice, index.md bytes are identical
   });
 });
 
@@ -909,6 +909,22 @@ describe("sharepoint client: read redirected to a download URL", () => {
   });
 });
 
+describe("sharepoint client: throttling", () => {
+  it("retries a 429 after the wait Retry-After names", async () => {
+    const waits: number[] = [];
+    let puts = 0;
+    server.intercept = () =>
+      ++puts === 1 ? { status: 429, headers: { "retry-after": "2" } } : undefined;
+    const sleep = async (ms: number) => {
+      waits.push(ms);
+    };
+    await clientFor({ sleep }).upload("docsxai/a.txt", Buffer.from("hello"), "text/plain", "fail");
+    expect(text("docsxai/a.txt")).toBe("hello");
+    expect(puts).toBe(2);
+    expect(waits).toEqual([2000]);
+  });
+});
+
 describe("sharepoint client: timeouts and error bodies", () => {
   const FAST = { apiTimeoutMs: 300, uploadTimeoutMs: 300 };
 
@@ -1110,8 +1126,11 @@ describe("sharepoint publisher: timeouts", () => {
   it("a manifest write that hangs after a failed upload keeps the first error and logs the second", async () => {
     const dir = await makeWorkspace();
     const projection = await projectDocPackToAdf({ workspaceDir: dir });
-    // Both images go up, then the page times out, then the manifest write times out too.
-    server.stall = ["PUT docsxai/index.md", `PUT docsxai/${MANIFEST_FILE}`];
+    // The manifest and both images go up, then the page and the closing manifest write time out.
+    server.stall = ["PUT docsxai/index.md"];
+    let manifestWrites = 0;
+    server.intercept = (request) =>
+      request === `PUT docsxai/${MANIFEST_FILE}` && ++manifestWrites === 2 ? "stall" : undefined;
     const { log, lines } = capture();
     const started = Date.now();
     await expect(
@@ -1120,21 +1139,27 @@ describe("sharepoint publisher: timeouts", () => {
     expect(Date.now() - started).toBeLessThan(5000);
     expect(lines.some((l) => l.includes("manifest write failed"))).toBe(true);
     expect(lines.some((l) => l.includes("docsxai-manifest.json timed out"))).toBe(true);
-    expect(server.writes).toBe(2);
+    expect(server.writes).toBe(3);
   });
 
-  it("a manifest write that fails after a failed upload still records the uploaded files", async () => {
+  it("the manifest records the uploaded files and the one left open by a failed upload", async () => {
     const dir = await makeWorkspace();
     const projection = await projectDocPackToAdf({ workspaceDir: dir });
     server.stall = ["PUT docsxai/index.md"];
     await expect(
       createSharePointPublisher(FAST).publish(makeCtx(dir, projection, capture().log)),
     ).rejects.toThrow(/index\.md timed out/);
-    const manifest = JSON.parse(text(`docsxai/${MANIFEST_FILE}`)) as { files: object };
-    expect(Object.keys(manifest.files).sort()).toEqual([
+    const { files } = JSON.parse(text(`docsxai/${MANIFEST_FILE}`)) as {
+      files: Record<string, { sha256: string }>;
+    };
+    expect(Object.keys(files).sort()).toEqual([
       "images/checkout--step-1.png",
       "images/login--step-1.png",
+      "index.md",
     ]);
+    // The timed out page may have been stored, so it is listed without a hash and uploaded again.
+    expect(files["index.md"]!.sha256).toBe("");
+    expect(files["images/login--step-1.png"]!.sha256).not.toBe("");
   });
 
   it("a manifest write that times out fails a push that had no other error", async () => {
@@ -1144,6 +1169,170 @@ describe("sharepoint publisher: timeouts", () => {
     await expect(
       createSharePointPublisher(FAST).publish(makeCtx(dir, projection, capture().log)),
     ).rejects.toThrow(/PUT docsxai\/docsxai-manifest\.json timed out after 300 ms/);
+    expect(server.files.size).toBe(0);
+  });
+});
+
+describe("sharepoint publisher: interrupted pushes", () => {
+  const MANIFEST_PATH = `docsxai/${MANIFEST_FILE}`;
+
+  it("writes the first pack again after an update whose manifest write failed", async () => {
+    const dir = await makeWorkspace();
+    const publisher = createSharePointPublisher(LOOPBACK);
+    const packA = await projectDocPackToAdf({ workspaceDir: dir });
+    await publisher.publish(makeCtx(dir, packA, capture().log));
+
+    await fs.writeFile(path.join(dir, "docs", "checkout", "step-1.md"), "Copy of B.\n", "utf8");
+    const packB = await projectDocPackToAdf({ workspaceDir: dir });
+    let manifestWrites = 0;
+    server.intercept = (request) =>
+      request === `PUT ${MANIFEST_PATH}` && ++manifestWrites === 2 ? { status: 500 } : undefined;
+    await expect(publisher.publish(makeCtx(dir, packB, capture().log))).rejects.toThrow(/HTTP 500/);
+    expect(text("docsxai/index.md")).toContain("Copy of B.");
+
+    server.intercept = null;
+    const { log, lines } = capture();
+    const run3 = await publisher.publish(makeCtx(dir, packA, log));
+    expect(run3.pages.map((p) => p.action)).toEqual(["updated"]);
+    expect(text("docsxai/index.md")).not.toContain("Copy of B.");
+    expect(lines.filter((l) => l.includes("is not valid"))).toEqual([]);
+  });
+
+  it("lists every new file before the first upload, so the next push can replace them", async () => {
+    const dir = await makeWorkspace();
+    const publisher = createSharePointPublisher(LOOPBACK);
+    const projection = await projectDocPackToAdf({ workspaceDir: dir });
+    let puts = 0;
+    server.intercept = (request) => {
+      if (request.startsWith("PUT ")) puts++;
+      return puts >= 3 ? { status: 500 } : undefined; // the manifest and one image go through
+    };
+    await expect(publisher.publish(makeCtx(dir, projection, capture().log))).rejects.toThrow(
+      /HTTP 500/,
+    );
+    const { files } = JSON.parse(text(MANIFEST_PATH)) as {
+      files: Record<string, { sha256: string }>;
+    };
+    expect(Object.entries(files).map(([rel, entry]) => [rel, entry.sha256])).toEqual([
+      ["images/checkout--step-1.png", ""],
+      ["images/login--step-1.png", ""],
+      ["index.md", ""],
+    ]);
+
+    server.intercept = null;
+    expect((await publisher.publish(makeCtx(dir, projection, capture().log))).ok).toBe(true);
+    const settled = server.writes;
+    const run3 = await publisher.publish(makeCtx(dir, projection, capture().log));
+    expect(run3.pages.map((p) => p.action)).toEqual(["unchanged"]);
+    expect(server.writes).toBe(settled);
+  });
+
+  it("does not list files the push never got to", async () => {
+    const dir = await makeWorkspace();
+    const projection = await projectDocPackToAdf({ workspaceDir: dir });
+    server.intercept = (request) =>
+      request === "PUT docsxai/images/checkout--step-1.png" ? { status: 500 } : undefined;
+    await expect(
+      createSharePointPublisher(LOOPBACK).publish(makeCtx(dir, projection, capture().log)),
+    ).rejects.toThrow(/HTTP 500/);
+    const { files } = JSON.parse(text(MANIFEST_PATH)) as { files: object };
+    expect(Object.keys(files)).toEqual(["images/checkout--step-1.png"]);
+  });
+});
+
+describe("sharepoint publisher: files it did not write", () => {
+  it("stops on a file the manifest does not list, leaves it unlisted, and replaces it under force", async () => {
+    const dir = await makeWorkspace();
+    const projection = await projectDocPackToAdf({ workspaceDir: dir });
+    const push = (extra: Record<string, unknown> = {}) =>
+      createSharePointPublisher(LOOPBACK).publish(makeCtx(dir, projection, capture().log, extra));
+    seed("docsxai/index.md", "team notes");
+    // The second push reads the manifest the first one left, and answers the same.
+    for (let i = 0; i < 2; i++) {
+      await expect(push()).rejects.toThrow(
+        "sharepoint: docsxai/index.md already exists and is not in the docsxai manifest, move or rename it, or set config.force to replace it",
+      );
+      expect(text("docsxai/index.md")).toBe("team notes");
+      const { files } = JSON.parse(text(`docsxai/${MANIFEST_FILE}`)) as { files: object };
+      expect(Object.keys(files)).toEqual([
+        "images/checkout--step-1.png",
+        "images/login--step-1.png",
+      ]);
+    }
+    await push({ force: true });
+    expect(text("docsxai/index.md")).toContain("Go to **checkout**.");
+  });
+
+  it("replaces a listed file whose name differs only by case", async () => {
+    const dir = await makeWorkspace();
+    const projection = await projectDocPackToAdf({
+      workspaceDir: dir,
+      options: { mode: "page-tree" },
+    });
+    const push = () =>
+      createSharePointPublisher(LOOPBACK).publish(makeCtx(dir, projection, capture().log));
+    projection.documents[2]!.section = "Login";
+    await push();
+    expect(server.conflicts).toContain("fail docsxai/Login.md");
+    projection.documents[2]!.section = "login";
+    await push();
+    expect(server.conflicts).toContain("replace docsxai/login.md");
+  });
+});
+
+describe("sharepoint publisher: project", () => {
+  async function pushed(config: Record<string, unknown>) {
+    const dir = await makeWorkspace();
+    const projection = await projectDocPackToAdf({ workspaceDir: dir });
+    const push = (extra: Record<string, unknown>) =>
+      createSharePointPublisher(LOOPBACK).publish(makeCtx(dir, projection, capture().log, extra));
+    await push(config);
+    return { push, writes: server.writes };
+  }
+  const storedProject = () =>
+    (JSON.parse(text(`docsxai/${MANIFEST_FILE}`)) as { project?: string }).project;
+
+  it("refuses a folder that belongs to another project, before any write, forced or not", async () => {
+    const { push, writes } = await pushed({ project: "shop" });
+    const message =
+      'sharepoint: this target belongs to project "shop", set config.project to "shop" or publish somewhere else';
+    for (const extra of [{ project: "admin" }, {}, { project: "admin", force: true }]) {
+      await expect(push(extra)).rejects.toThrow(message);
+    }
+    expect(server.writes).toBe(writes);
+    expect((await push({ project: "shop" })).pages.map((p) => p.action)).toEqual(["unchanged"]);
+    expect(server.writes).toBe(writes);
+  });
+
+  it("adopts a project on a manifest without one, with one write when nothing else changed", async () => {
+    const { push, writes } = await pushed({});
+    expect(storedProject()).toBeUndefined();
+    const run = await push({ project: "shop" });
+    expect(run.pages.map((p) => p.action)).toEqual(["unchanged"]);
+    expect(server.writes - writes).toBe(1);
+    expect(storedProject()).toBe("shop");
+  });
+
+  it("stops on a manifest whose project is not usable", async () => {
+    const dir = await makeWorkspace();
+    const projection = await projectDocPackToAdf({ workspaceDir: dir });
+    seed(
+      `docsxai/${MANIFEST_FILE}`,
+      JSON.stringify({ schema: "docsxai/sharepoint-manifest@1", project: 7, files: {} }),
+    );
+    await expect(
+      createSharePointPublisher(LOOPBACK).publish(makeCtx(dir, projection, capture().log)),
+    ).rejects.toThrow(/"project" in docsxai\/docsxai-manifest\.json must be 1 to 100 characters/);
+    expect(server.writes).toBe(0);
+  });
+
+  it("parseConfig takes 1 to 100 characters on one line", () => {
+    const project = "p".repeat(100);
+    expect(parseConfig({ drive_id: "d", project }).project).toBe(project);
+    expect(parseConfig({ drive_id: "d" }).project).toBeUndefined();
+    for (const bad of ["", "p".repeat(101), "a\nb", " a", "a ", 7, null]) {
+      expect(() => parseConfig({ drive_id: "d", project: bad })).toThrow(/config\.project/);
+    }
   });
 });
 
