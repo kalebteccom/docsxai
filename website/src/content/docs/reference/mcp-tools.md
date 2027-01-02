@@ -50,7 +50,9 @@ is added or removed; the server enforces more around them:
 - `run_flows` and `diagnose_halt` refuse `cdp`. `run_flows` refuses a `baseUrl` (or a
   workspace `app_url`) that is not an http(s) URL or whose host is, or resolves to, a
   link-local or cloud-metadata address (with `DOCSX_EGRESS_DENY_PRIVATE` on, a loopback
-  or private one too), and the browser it starts gets the engine's request guard.
+  or private one too), and the browser it starts gets the engine's request guard. When
+  the workspace's role signs in with `http-basic`, `pat-header` or `mtls`, `baseUrl` has
+  to be on the origin of `app_url`.
 - `Host` and `Origin` are checked against an allow-list (403, before the token), and
   there are limits of 1 MiB per body, 16 sessions and 30 minutes idle.
 

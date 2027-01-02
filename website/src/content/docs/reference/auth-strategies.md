@@ -5,8 +5,8 @@ description: The full eleven-strategy catalogue for getting docsxai through your
 
 Every auth strategy reduces to the same artifact: a `storageState` (cookies
 plus localStorage) the runtime seeds the browser context with, optionally
-plus connection-level context options (`httpCredentials`,
-`extraHTTPHeaders`, `clientCertificates`). Because everything reduces to that
+plus connection-level context options (HTTP Basic credentials, a token
+header, client certificates). Because everything reduces to that
 one shape, the rest of the suite stays auth-agnostic - `run` neither knows
 nor cares how the session was obtained.
 
@@ -227,11 +227,14 @@ roles:
 
 ### `http-basic`
 
-Connection-level HTTP Basic: the browser context answers 401 challenges with
-the role's credentials via Playwright `httpCredentials`. It takes no options.
-`creds_env`: `username`, `password`. Nothing to capture and nothing to
-expire - the storageState is empty and the credentials ride along on every
-context.
+Connection-level HTTP Basic: the browser context answers 401 challenges from
+the app's origin with the role's credentials via Playwright
+`httpCredentials`. It takes no options. `creds_env`: `username`, `password`.
+
+`http-basic`, `pat-header` and `mtls` have no session to capture or expire.
+`run` reads the role's variables each time it starts, so they have to be set
+there, and nothing is cached. `capture-auth` checks the descriptor and the
+variables and says so.
 
 ```yaml
 roles:
@@ -244,10 +247,14 @@ roles:
 
 ### `pat-header`
 
-A static personal-access-token header on every request via
-`extraHTTPHeaders`. Options: `header` (default `Authorization`) and
+A static personal-access-token header on every request to the app's origin
+(scheme, host and port of the base URL). Other hosts a page loads from don't
+get it. A redirect keeps the header, also when it leads from the app to
+another origin, so use a token that is only good for the app. A request that
+starts on another origin and is redirected to the app gets none, and neither
+does a WebSocket. Options: `header` (default `Authorization`) and
 `value_template` (default `Bearer {{token}}`). `creds_env`: `token`. Like
-`http-basic`, connection-level: empty storageState, no expiry.
+`http-basic`, connection-level: no session, no expiry.
 
 ```yaml
 roles:
@@ -265,8 +272,8 @@ roles:
 Client-certificate auth via Playwright `clientCertificates`. Options:
 `origin?` (default: the base URL's origin). `creds_env`: `cert` and `key`
 hold _paths_ to PEM files (the bytes stay on disk and never enter logs), plus
-optional `passphrase` for an encrypted key. Connection-level: empty
-storageState, no expiry.
+optional `passphrase` for an encrypted key. Connection-level: no session, no
+expiry.
 
 ```yaml
 roles:
@@ -315,7 +322,10 @@ The `cache` block on each role controls reuse:
   through the backend so a team can share captured sessions. The encryption
   key comes from `DOCSX_CACHE_KEY` (a base64 32-byte key) and never
   leaves the client - the backend stores ciphertext it cannot read. Needs a
-  backend-bound workspace (`docsxai push` first).
+  backend-bound workspace (`docsxai push` first). `capture-auth` writes the
+  session there, with no local copy, and `run`, `inspect` and the MCP
+  `run_flows` tool read it from there; without the key, each stops with an
+  error before a browser opens.
 - `ttl` - the fallback expiry: a duration (`30m`, `1h`, milliseconds) or
   `session`.
 - `auth_cookie` - the name of the app's real session cookie. When set, the

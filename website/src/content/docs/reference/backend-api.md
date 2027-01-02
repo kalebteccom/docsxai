@@ -29,7 +29,8 @@ Everything except `/v1/health`, the OAuth endpoints and `/v1/github/webhook`
   authorization server (authorization-code with PKCE, S256 only, loopback
   redirect URIs only). `docsxai login --backend-url <url> --oauth <workspace>`
   drives the full handshake and stores tokens at
-  `<workspace>/.auth/backend-token.json` (mode 0600). Refresh tokens rotate:
+  `<workspace>/.auth/backend-token.json` (mode 0600), with the backend's
+  origin, the only one they are sent to. Refresh tokens rotate:
   the presented one is invalidated on use. A refresh token expires 30 days
   after it was issued; `DOCSX_OAUTH_REFRESH_TTL_DAYS` on the backend changes
   that.

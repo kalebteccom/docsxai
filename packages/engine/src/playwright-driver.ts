@@ -34,11 +34,7 @@ import {
   type ResolvedRedaction,
 } from "./flow-runtime.js";
 import { startEgressProxy } from "./egress-proxy.js";
-import {
-  installOriginHeaders,
-  type HeaderRoutableContext,
-  type OriginHeaders,
-} from "./origin-headers.js";
+import { installOriginHeaders, type OriginHeaders } from "./origin-headers.js";
 import { type StorageState } from "./auth.js";
 import { budget, withTimeout } from "./driver-budget.js";
 import { type NearbyBoxes } from "./obstacles.js";
@@ -201,7 +197,7 @@ export async function launchPlaywrightSession(
     });
     await installEgressGuard(context as unknown as GuardableContext, guard);
     // Routes run last to first: this one adds the headers, then falls back to the guard's.
-    await installOriginHeaders(context as unknown as HeaderRoutableContext, originHeaders);
+    await installOriginHeaders(context, originHeaders);
     const page = await context.newPage();
     await installClock(page, opts.environment);
     const driver = new PlaywrightDriver(page, opts.docPackRoot ?? ".", opts.outputRoot);

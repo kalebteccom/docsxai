@@ -140,6 +140,11 @@ the role name `backend-token`, gets a hash suffix in its file name, so `a/b` and
 that predates the suffix is captured once more. It prints the captured cookie jar
 so you can identify the app's real auth/session cookie.
 
+With `cache.store: backend` the session goes to the backend, encrypted on your
+machine, and no local file is written. The `http-basic`, `pat-header` and `mtls`
+strategies sign in on every run: for those, `capture-auth` checks the descriptor
+and the variables it names, opens no browser and caches nothing.
+
 It keeps a persistent Chrome profile at `<workspace>/.auth/chrome-profile/`
 (gitignored) - re-running it reuses the login; just trigger capture again.
 `--fresh` forces a clean profile (a fresh login). `--cdp <endpoint>` makes it
@@ -918,7 +923,9 @@ nothing. With `--oauth <workspace-dir>` (the sign-in for a person, as opposed
 to the CI token) it instead drives the full OAuth 2.1
 authorization-code + PKCE handshake against the backend and stores the tokens
 at `<workspace>/.auth/backend-token.json` (mode 0600); `push`, `pull`, and
-`run` pick them up from there.
+`run` pick them up from there. The file names the backend's origin and the tokens
+are used for that origin only: after `backend_url` changes, or with a file that
+names no backend, sign in again.
 
 ```text wrap preserveIndent=false hangingIndent=4
 $ DOCSX_TOKEN=$CI_TOKEN docsxai login --backend-url http://127.0.0.1:4477

@@ -54,8 +54,8 @@ export const runFlowsTool = defineTool({
     "Use it once lint_flows is clean; narrow it with `flow`, and with `startFrom` / " +
     "`stopAfter` (plus `cdp`) to iterate on one step. Needs the app reachable at `baseUrl` " +
     "(default: app_url in .docsxai.json), the login auth/strategy.yaml describes when it " +
-    "exists (a cached session, or the role's variables), and a Chromium binary. Returns { allOk, concurrency, flows }: per flow ok, " +
-    "stepsExecuted, annotationCount and artifacts, or on a failure error, hint and, for a halt, " +
+    "exists (a cached session, or the role's variables), and a Chromium binary. " +
+    "Returns { allOk, concurrency, flows }: per flow ok, stepsExecuted, annotationCount and artifacts, or on a failure error, hint and, for a halt, " +
     "haltStep and haltCause. Flows with a `matrix:` are reported as failed here; the CLI's " +
     "`--variant` runs them. " +
     "The call returns ok: true even when a flow halted, so check allOk and each " +
