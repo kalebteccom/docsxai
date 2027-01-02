@@ -22,14 +22,16 @@ const CLIENT_KEY = path.join(tlsDir, "test-only-client.key");
 const BASE_URL = "https://app.example.test/dashboard";
 
 describe("http-basic strategy", () => {
-  it("emits httpCredentials and an empty storageState", async () => {
+  it("emits httpCredentials for the app's origin and an empty storageState", async () => {
     const r = await new HttpBasicStrategy().authenticate({
       creds: { username: "u", password: "p" },
       options: {},
       baseURL: BASE_URL,
       role: "editor",
     });
-    expect(r.contextOptions).toEqual({ httpCredentials: { username: "u", password: "p" } });
+    expect(r.contextOptions).toEqual({
+      httpCredentials: { username: "u", password: "p", origin: "https://app.example.test" },
+    });
     expect(r.storageState).toEqual({ cookies: [], origins: [] });
     expect(r.expiresAt).toBeUndefined();
   });
@@ -54,7 +56,7 @@ describe("http-basic strategy", () => {
 });
 
 describe("pat-header strategy", () => {
-  it("defaults to Authorization: Bearer {{token}}", async () => {
+  it("defaults to Authorization: Bearer {{token}}, for the app's origin only", async () => {
     const r = await new PatHeaderStrategy().authenticate({
       creds: { token: "pat-123" },
       options: {},
@@ -62,7 +64,10 @@ describe("pat-header strategy", () => {
       role: "editor",
     });
     expect(r.contextOptions).toEqual({
-      extraHTTPHeaders: { Authorization: "Bearer pat-123" },
+      originHeaders: {
+        origin: "https://app.example.test",
+        headers: { Authorization: "Bearer pat-123" },
+      },
     });
     expect(r.storageState).toEqual({ cookies: [], origins: [] });
   });
@@ -74,7 +79,7 @@ describe("pat-header strategy", () => {
       baseURL: BASE_URL,
       role: "editor",
     });
-    expect(r.contextOptions).toEqual({ extraHTTPHeaders: { "X-Api-Key": "pat-123" } });
+    expect(r.contextOptions!.originHeaders!.headers).toEqual({ "X-Api-Key": "pat-123" });
   });
 
   it("requires the token cred, masked when absent", async () => {
@@ -97,6 +102,18 @@ describe("pat-header strategy", () => {
         role: "editor",
       }),
     ).rejects.toThrow(AuthStrategyConfigError);
+  });
+});
+
+describe("an app URL with no http(s) origin", () => {
+  it.each(["", "file:///srv/app/index.html", "not a url"])("is refused (%j)", async (baseURL) => {
+    const ctx = { options: {}, baseURL, role: "editor" };
+    const creds = { username: "u", password: "p", token: "t", cert: CLIENT_PEM, key: CLIENT_KEY };
+    for (const strategy of [new HttpBasicStrategy(), new PatHeaderStrategy(), new MtlsStrategy()]) {
+      await expect(strategy.authenticate({ ...ctx, creds })).rejects.toThrow(
+        `${strategy.name}: needs the app's http:// or https:// URL`,
+      );
+    }
   });
 });
 

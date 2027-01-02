@@ -1,9 +1,11 @@
-// `pat-header`: connection-level auth: every request the browser context makes carries a
+// `pat-header`: connection-level auth: every request to the app's origin carries a
 // personal-access-token header (`Authorization: Bearer <token>` by default). Empty storageState;
-// the strategy emits `contextOptions.extraHTTPHeaders`.
+// the strategy emits `contextOptions.originHeaders`, which the session launcher adds with a route
+// (see `origin-headers.ts` for what that means for redirects).
 
 import { z } from "zod";
 import {
+  appOriginOf,
   AuthStrategyConfigError,
   emptyStorageState,
   maskSecret,
@@ -39,7 +41,10 @@ export class PatHeaderStrategy implements AuthStrategy {
       return Promise.resolve({
         storageState: emptyStorageState(),
         contextOptions: {
-          extraHTTPHeaders: { [opts.header]: renderTemplate(opts.value_template, { token }) },
+          originHeaders: {
+            origin: appOriginOf(this.name, ctx.baseURL),
+            headers: { [opts.header]: renderTemplate(opts.value_template, { token }) },
+          },
         },
       });
     } catch (e) {

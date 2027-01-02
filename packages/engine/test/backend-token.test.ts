@@ -8,12 +8,14 @@ import * as path from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import {
   BackendClient,
+  BackendClientError,
   type BackendTokenFile,
   loadBackendTokenFile,
   oauthLogin,
   recordRunHistory,
   resolveBackendToken,
   saveBackendTokenFile,
+  storedLoginFor,
 } from "../src/backend-client.js";
 
 const TOKEN = "ci-token";
@@ -61,6 +63,7 @@ describe("backend token file", () => {
       access_token: "a",
       refresh_token: "r",
       expires_at: 1234567890,
+      backend_origin: "https://backend.example.com",
     };
     const target = await saveBackendTokenFile(ws, tokens);
     expect(target).toBe(path.join(ws, ".auth", "backend-token.json"));
@@ -96,6 +99,7 @@ describe("resolveBackendToken precedence", () => {
       access_token: "from-file",
       refresh_token: "r",
       expires_at: Date.now() + 3_600_000,
+      backend_origin: base,
     });
     process.env.DOCSX_TOKEN = "from-env";
     expect(await resolveBackendToken({ baseUrl: base, workspaceDir: ws })).toBe("from-env");
@@ -107,6 +111,7 @@ describe("resolveBackendToken precedence", () => {
       access_token: "from-file",
       refresh_token: "r",
       expires_at: Date.now() + 3_600_000,
+      backend_origin: base,
     });
     const noNetwork = (() => {
       throw new Error("network must not be touched for a live token");
@@ -125,12 +130,68 @@ describe("resolveBackendToken precedence", () => {
   });
 });
 
+describe("stored tokens belong to one backend", () => {
+  const noNetwork = (() => {
+    throw new Error("no request may be made");
+  }) as unknown as typeof fetch;
+
+  it.each([
+    ["another backend", "https://other.example.com", "is for https://other.example.com"],
+    ["a backend on another port", "http://127.0.0.1:1", "is for http://127.0.0.1:1"],
+    ["no backend", undefined, "does not name its backend"],
+  ])("refuses tokens from %s, live or expired, with no request", async (_from, origin, text) => {
+    const ws = await tmpWorkspace();
+    for (const expires_at of [Date.now() + 3_600_000, Date.now() - 1000]) {
+      await saveBackendTokenFile(ws, {
+        access_token: "stored-access",
+        refresh_token: "stored-refresh",
+        expires_at,
+        ...(origin ? { backend_origin: origin } : {}),
+      });
+      const err = await resolveBackendToken({
+        baseUrl: base,
+        workspaceDir: ws,
+        fetch: noNetwork,
+      }).catch((e: Error) => e);
+      expect(err).toBeInstanceOf(BackendClientError);
+      const { message } = err as Error;
+      expect(message).toContain(`no bearer token (the stored sign-in ${text}): set DOCSX_TOKEN`);
+      expect(message).toContain(`docsxai login --backend-url ${base} --oauth`);
+      expect(message).not.toMatch(/stored-access|stored-refresh/);
+      expect(await storedLoginFor(ws, base)).toBe("other-backend");
+    }
+  });
+
+  it("matches on the origin, whatever the path, credentials or trailing slash", async () => {
+    const ws = await tmpWorkspace();
+    expect(await storedLoginFor(ws, base)).toBe("none");
+    await saveBackendTokenFile(ws, {
+      access_token: "from-file",
+      refresh_token: "r",
+      expires_at: Date.now() + 3_600_000,
+      backend_origin: "https://backend.example.com",
+    });
+    for (const baseUrl of [
+      "https://backend.example.com/",
+      "https://backend.example.com:443/docs",
+      "https://u" + ":p@backend.example.com",
+    ]) {
+      expect(await resolveBackendToken({ baseUrl, workspaceDir: ws, fetch: noNetwork })).toBe(
+        "from-file",
+      );
+      expect(await storedLoginFor(ws, baseUrl)).toBe("this-backend");
+    }
+    expect(await storedLoginFor(ws, "not a url")).toBe("other-backend");
+  });
+});
+
 describe("oauthLogin + refresh-on-expiry", () => {
   it("completes the PKCE handshake and the access token authorizes API calls", async () => {
     const tokens = await loginViaAutoApprove();
     expect(tokens.access_token).toBeTruthy();
     expect(tokens.refresh_token).toBeTruthy();
     expect(tokens.expires_at).toBeGreaterThan(Date.now());
+    expect(tokens.backend_origin).toBe(base);
 
     const client = new BackendClient({ baseUrl: base, token: tokens.access_token });
     expect(await client.listWorkspaces()).toBeInstanceOf(Array);
@@ -148,6 +209,7 @@ describe("oauthLogin + refresh-on-expiry", () => {
     expect(rewritten!.access_token).toBe(resolved);
     expect(rewritten!.refresh_token).not.toBe(tokens.refresh_token);
     expect(rewritten!.expires_at).toBeGreaterThan(Date.now());
+    expect(rewritten!.backend_origin).toBe(base);
 
     // The refreshed access token is live.
     const client = new BackendClient({ baseUrl: base, token: resolved });
@@ -160,6 +222,7 @@ describe("oauthLogin + refresh-on-expiry", () => {
       access_token: "stale",
       refresh_token: "bogus-refresh-token",
       expires_at: Date.now() - 1000,
+      backend_origin: base,
     });
     await expect(resolveBackendToken({ baseUrl: base, workspaceDir: ws })).rejects.toThrow(
       /refresh failed.*docsxai login/,
@@ -172,6 +235,7 @@ describe("oauthLogin + refresh-on-expiry", () => {
       access_token: "stale",
       refresh_token: "r",
       expires_at: Date.now() - 1000,
+      backend_origin: "https://backend.example.com",
     });
     // Built by concatenation so no literal credentialed URL sits in the source.
     const leaky = "https://ops" + ":s3cret@backend.example.com/v1/oauth/token?sig=abc";
@@ -251,5 +315,22 @@ describe("recordRunHistory", () => {
     });
     expect(r.recorded).toBe(false);
     expect(r.warning).toMatch(/failed to record run history/);
+  });
+
+  it("keeps credentials in the backend URL out of the warning", async () => {
+    process.env.DOCSX_TOKEN = TOKEN;
+    const r = await recordRunHistory({
+      workspaceDir: await tmpWorkspace(),
+      config: {
+        backend_url: "http://ops" + ":s3cret@127.0.0.1:1",
+        backend_workspace_id: "w",
+        backend_project_id: "p",
+      },
+      ok: true,
+      durationMs: 1,
+      summary: "1/1 flows ok",
+    });
+    expect(r.warning).toContain("http://127.0.0.1:1/v1/");
+    expect(r.warning).not.toContain("s3cret");
   });
 });

@@ -7,20 +7,16 @@ import { promises as fs } from "node:fs";
 import * as path from "node:path";
 import {
   describeBrowserLaunch,
-  describeFsProblem,
   FlowExecutionError,
   inferHaltCause,
   launchPlaywrightSession,
   loadWorkspaceConfig,
-  LocalStorageStateCache,
-  parseAuthStrategyFile,
   resolveWorkspacePath,
   resolveWorkspacePathReal,
   runFlow,
-  WorkspacePathEscapeError,
   writeFileAtomic,
   type FlowFile,
-  type StorageState,
+  type RunAuth,
 } from "@docsxai/engine";
 import { z } from "zod";
 import {
@@ -31,9 +27,9 @@ import {
   ok,
   requireWorkspace,
   toFailure,
-  ToolInputError,
   WORKSPACE_ARG,
 } from "../shared.js";
+import { loadRunAuth } from "../run-auth.js";
 import { assertBaseUrlAllowed, httpEgressGuard, rejectCdpOverHttp } from "../http-egress.js";
 
 interface PerFlowResult {
@@ -49,53 +45,6 @@ interface PerFlowResult {
   hint?: string;
 }
 
-async function loadAuthStorageState(workspace: string): Promise<StorageState | undefined> {
-  let descriptorPath: string;
-  try {
-    descriptorPath = await resolveWorkspacePathReal(workspace, "auth", "strategy.yaml");
-  } catch (e) {
-    if (e instanceof WorkspacePathEscapeError) {
-      throw new ToolInputError(
-        "auth/strategy.yaml escapes the workspace root",
-        "keep auth/strategy.yaml inside the workspace directory",
-      );
-    }
-    throw e;
-  }
-  let text: string;
-  try {
-    text = await fs.readFile(descriptorPath, "utf8");
-  } catch {
-    return undefined; // no auth configured, run with a fresh context
-  }
-  let descriptor: ReturnType<typeof parseAuthStrategyFile>;
-  try {
-    descriptor = parseAuthStrategyFile(text, descriptorPath);
-  } catch (e) {
-    throw new ToolInputError(
-      `auth/strategy.yaml does not parse: ${(e as Error).message}`,
-      "fix auth/strategy.yaml, then retry",
-    );
-  }
-  const role = descriptor.default_role;
-  let state: StorageState | null;
-  try {
-    state = await new LocalStorageStateCache(resolveWorkspacePath(workspace, ".auth")).load(role);
-  } catch (e) {
-    const problem = describeFsProblem(e);
-    if (!problem) throw e;
-    throw new ToolInputError(problem.reason, problem.next);
-  }
-  if (!state) {
-    throw new ToolInputError(
-      `auth/strategy.yaml configures role "${role}" but its cached session is missing or expired`,
-      "a person has to capture a session: run `docsxai capture-auth <workspace-dir>` on the " +
-        "machine that runs docsxai-mcp, then retry",
-    );
-  }
-  return state;
-}
-
 export const runFlowsTool = defineTool({
   name: "run_flows",
   title: "Run the workspace's flows",
@@ -104,8 +53,8 @@ export const runFlowsTool = defineTool({
     "Screenshots and annotations.json land under docs/<flow>/ and replace the previous output. " +
     "Use it once lint_flows is clean; narrow it with `flow`, and with `startFrom` / " +
     "`stopAfter` (plus `cdp`) to iterate on one step. Needs the app reachable at `baseUrl` " +
-    "(default: app_url in .docsxai.json), a cached login session when auth/strategy.yaml " +
-    "exists, and a Chromium binary. Returns { allOk, concurrency, flows }: per flow ok, " +
+    "(default: app_url in .docsxai.json), the login auth/strategy.yaml describes when it " +
+    "exists (a cached session, or the role's variables), and a Chromium binary. Returns { allOk, concurrency, flows }: per flow ok, " +
     "stepsExecuted, annotationCount and artifacts, or on a failure error, hint and, for a halt, " +
     "haltStep and haltCause. Flows with a `matrix:` are reported as failed here; the CLI's " +
     "`--variant` runs them. " +
@@ -210,9 +159,10 @@ export const runFlowsTool = defineTool({
       }
     }
 
-    let storageState: StorageState | undefined;
+    // With CDP attach, the operator's Chrome owns its login.
+    let auth: RunAuth | undefined;
     try {
-      storageState = await loadAuthStorageState(ws);
+      auth = args.cdp ? undefined : await loadRunAuth(ws, { baseURL, config: wsCfg, ctx });
     } catch (e) {
       return toFailure(e);
     }
@@ -235,12 +185,11 @@ export const runFlowsTool = defineTool({
       }
       let session: Awaited<ReturnType<typeof launchPlaywrightSession>>;
       try {
-        // With CDP attach, the operator's Chrome owns its auth state, don't overwrite it.
         session = await launchPlaywrightSession({
           ...(baseURL ? { baseURL } : {}),
           ...(args.headed !== undefined ? { headed: args.headed } : {}),
           ignoreHTTPSErrors,
-          ...(args.cdp ? { connectOverCdp: args.cdp } : storageState ? { storageState } : {}),
+          ...(args.cdp ? { connectOverCdp: args.cdp } : (auth ?? {})),
           docPackRoot: ws,
           ...(flow.environment ? { environment: flow.environment } : {}),
           ...(egressGuard ? { egressGuard } : {}),

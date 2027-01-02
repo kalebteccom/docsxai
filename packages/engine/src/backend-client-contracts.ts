@@ -114,6 +114,8 @@ export interface BackendTokenFile {
   refresh_token: string;
   /** Epoch ms the access token expires. */
   expires_at: number;
+  /** Origin of the backend that issued the tokens; they are sent nowhere else. A file without it is not used. */
+  backend_origin?: string;
 }
 
 // --- OAuth 2.1 + PKCE login (`docsxai login --oauth`) ----------------------

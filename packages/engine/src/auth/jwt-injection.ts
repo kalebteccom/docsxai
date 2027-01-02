@@ -3,6 +3,8 @@
 // localStorage keys and/or cookies, rendered from `{{token}}` templates. Pure node, no browser.
 
 import { z } from "zod";
+import { redactUrl } from "../cli-messages.js";
+import { fetchCollectingCookies } from "./cookie-jar.js";
 import {
   AuthStrategyConfigError,
   maskSecret,
@@ -100,31 +102,36 @@ export class JwtInjectionStrategy implements AuthStrategy {
       );
     }
     const tokenUrl = new URL(opts.token_url!, ctx.baseURL);
-    const response = await this.fetchImpl(tokenUrl, {
-      method: "POST",
-      headers: { "content-type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
-        grant_type: "client_credentials",
-        client_id: clientId,
-        client_secret: clientSecret,
-      }).toString(),
-    });
-    if (!response.ok) {
+    const shown = redactUrl(tokenUrl.href);
+    const response = await fetchCollectingCookies(
+      tokenUrl,
+      {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          grant_type: "client_credentials",
+          client_id: clientId,
+          client_secret: clientSecret,
+        }).toString(),
+      },
+      { fetchImpl: this.fetchImpl, env: this.env },
+    );
+    if (response.status < 200 || response.status >= 300) {
       throw new AuthStrategyConfigError(
-        `jwt-injection: token endpoint ${tokenUrl.href} answered ${response.status} (client_secret: ${maskSecret(clientSecret)}, value not shown)`,
+        `jwt-injection: token endpoint ${shown} answered ${response.status} (client_secret: ${maskSecret(clientSecret)}, value not shown)`,
       );
     }
     let body: { access_token?: string; expires_in?: number };
     try {
-      body = (await response.json()) as typeof body;
+      body = JSON.parse(response.body) as typeof body;
     } catch {
       throw new AuthStrategyConfigError(
-        `jwt-injection: token endpoint ${tokenUrl.href} did not return JSON`,
+        `jwt-injection: token endpoint ${shown} did not return JSON`,
       );
     }
-    if (!body.access_token) {
+    if (!body?.access_token) {
       throw new AuthStrategyConfigError(
-        `jwt-injection: token endpoint ${tokenUrl.href} returned no access_token`,
+        `jwt-injection: token endpoint ${shown} returned no access_token`,
       );
     }
     const fromExpiresIn =

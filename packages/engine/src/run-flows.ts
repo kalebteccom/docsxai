@@ -7,7 +7,7 @@
 import { promises as fs } from "node:fs";
 import { writeFileAtomic } from "./atomic-write.js";
 import { waitForBrowserClose } from "./browser-wait.js";
-import { type StorageState } from "./auth.js";
+import { type AuthContextOptions, type StorageState } from "./auth.js";
 import { browserBuildOf } from "./browser-build.js";
 import { type FlowFile } from "./doc-pack.js";
 import { FlowExecutionError } from "./flow-halt.js";
@@ -28,6 +28,8 @@ export interface RunFlowsOptions {
   /** Run only the matrix variant with this id; other variants and flows without a matrix are skipped. */
   variant?: string | undefined;
   storageState?: StorageState | undefined;
+  /** Connection-level login of the role (HTTP Basic, client certificate, token header). */
+  contextOptions?: AuthContextOptions | undefined;
   baseURL?: string | undefined;
   headed: boolean;
   ignoreHTTPSErrors: boolean;
@@ -136,7 +138,7 @@ export async function runFlowsInSessions(opts: RunFlowsOptions): Promise<RunFlow
         ignoreHTTPSErrors: opts.ignoreHTTPSErrors,
         ...(opts.cdpEndpoint
           ? { connectOverCdp: opts.cdpEndpoint }
-          : { storageState: opts.storageState }),
+          : { storageState: opts.storageState, contextOptions: opts.contextOptions }),
         ...(flow.environment ? { environment: flow.environment } : {}),
         ...(opts.deviceScaleFactor !== undefined
           ? { deviceScaleFactor: opts.deviceScaleFactor }

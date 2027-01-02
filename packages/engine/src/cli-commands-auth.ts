@@ -4,10 +4,10 @@
 import { promises as fs } from "node:fs";
 import * as path from "node:path";
 import {
-  LocalStorageStateCache,
   makeStrategy,
   parseAuthStrategyFile,
   resolveCredsEnv,
+  resolveStateCache,
   storageStateFileName,
 } from "./auth.js";
 import { describeBrowserLaunch } from "./browser-launch-error.js";
@@ -16,7 +16,8 @@ import { loadWorkspaceConfig, resolveWorkspacePath } from "./workspace.js";
 import { bareValueFlagExit } from "./cli-shared.js";
 import { parseCommandFlags } from "./cli-flags.js";
 import { shellQuote, usageError, withNext } from "./cli-messages.js";
-import { warnUnusableConfig } from "./cli-backend-errors.js";
+import { explainAuthFailure, warnUnusableConfig } from "./cli-backend-errors.js";
+import { connectionAuth, isConnectionStrategy } from "./run-auth.js";
 
 export async function cmdCaptureAuth(args: string[]): Promise<number> {
   const parsed = parseCommandFlags("capture-auth", args);
@@ -92,6 +93,33 @@ export async function cmdCaptureAuth(args: string[]): Promise<number> {
     return 1;
   }
 
+  // These sign in on every connection, so there is nothing to launch or cache: check the config.
+  if (isConnectionStrategy(roleAuth.strategy)) {
+    try {
+      await connectionAuth({ workspaceDir: projectDir, role, roleAuth, baseURL });
+    } catch (e) {
+      const next = `fix ${shellQuote(descriptorPath)} or the variables it names, then docsxai capture-auth ${shellQuote(projectDir)}`;
+      process.stderr.write(`capture-auth: ${withNext((e as Error).message, next)}\n`);
+      return 1;
+    }
+    process.stdout.write(
+      `capture-auth: role "${role}" (${roleAuth.strategy}) is set up. It signs in on every run, so there is no session to cache\n` +
+        `  next: docsxai run ${shellQuote(projectDir)}\n`,
+    );
+    return 0;
+  }
+
+  // Resolved before the browser opens: a cache that cannot be used stops here, not after a login.
+  let cache;
+  try {
+    cache = await resolveStateCache(roleAuth, projectDir);
+  } catch (e) {
+    process.stderr.write(
+      `capture-auth: ${explainAuthFailure(e, wsCfg?.backend_url, projectDir)}\n`,
+    );
+    return 1;
+  }
+
   let strategy;
   try {
     strategy = makeStrategy(roleAuth, {
@@ -124,11 +152,19 @@ export async function cmdCaptureAuth(args: string[]): Promise<number> {
       process.stdout.write(`    ${c.name}  @${c.domain}  expires ${exp}\n`);
     }
 
-    const { expiresAt, source } = await new LocalStorageStateCache(
-      resolveWorkspacePath(projectDir, ".auth"),
-    ).save(role, result, roleAuth, Date.now(), authCookie ? { authCookie } : {});
+    const { expiresAt, source } = await cache.save(
+      role,
+      result,
+      roleAuth,
+      Date.now(),
+      authCookie ? { authCookie } : {},
+    );
+    const where =
+      roleAuth.cache.store === "backend"
+        ? "the backend (encrypted on this machine)"
+        : path.join(projectDir, ".auth", storageStateFileName(role));
     process.stdout.write(
-      `capture-auth: cached ${role} → ${path.join(projectDir, ".auth", storageStateFileName(role))}\n` +
+      `capture-auth: cached ${role} → ${where}\n` +
         `  expires ${new Date(expiresAt).toISOString()}  (from ${source}; re-run when it lapses)\n`,
     );
     if (!/^auth-cookie/.test(source)) {
@@ -141,7 +177,7 @@ export async function cmdCaptureAuth(args: string[]): Promise<number> {
   } catch (e) {
     const problem = describeBrowserLaunch((e as Error).message, cdp);
     process.stderr.write(
-      `capture-auth: ${problem.next ? withNext(problem.reason, problem.next) : (e as Error).message}\n`,
+      `capture-auth: ${problem.next ? withNext(problem.reason, problem.next) : explainAuthFailure(e, wsCfg?.backend_url, projectDir)}\n`,
     );
     return 1;
   }

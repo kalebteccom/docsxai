@@ -5,6 +5,7 @@ import { promises as fs } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { saveBackendTokenFile } from "../src/backend-client.js";
 import {
   checkAppUrl,
   checkConfigFields,
@@ -186,20 +187,40 @@ describe("checkAppUrl", () => {
 });
 
 describe("checkLogin", () => {
-  it("is informational without backend_url", () => {
-    expect(checkLogin(tmp, {}, {})).toMatchObject({ ok: true, info: true });
+  const cfg = { backend_url: "http://localhost:4477" };
+  const storeTokens = (backend_origin?: string) =>
+    saveBackendTokenFile(tmp, {
+      access_token: "a",
+      refresh_token: "r",
+      expires_at: 1,
+      ...(backend_origin ? { backend_origin } : {}),
+    });
+
+  it("is informational without backend_url", async () => {
+    expect(await checkLogin(tmp, {}, {})).toMatchObject({ ok: true, info: true });
   });
 
-  it("passes with DOCSX_TOKEN or stored OAuth tokens", async () => {
-    const cfg = { backend_url: "http://localhost:4477" };
-    expect(checkLogin(tmp, cfg, { DOCSX_TOKEN: "t" })).toMatchObject({ ok: true });
-    await fs.mkdir(path.join(tmp, ".auth"));
-    await fs.writeFile(path.join(tmp, ".auth", "backend-token.json"), "{}", "utf8");
-    expect(checkLogin(tmp, cfg, {}).detail).toContain("backend-token.json");
+  it("passes with DOCSX_TOKEN or OAuth tokens from that backend", async () => {
+    expect(await checkLogin(tmp, cfg, { DOCSX_TOKEN: "t" })).toMatchObject({ ok: true });
+    await storeTokens("http://localhost:4477");
+    const c = await checkLogin(tmp, cfg, {});
+    expect(c.ok).toBe(true);
+    expect(c.detail).toContain("backend-token.json");
   });
 
-  it("fails with the login command when a backend is set and no token exists", () => {
-    const c = checkLogin(tmp, { backend_url: "http://localhost:4477" }, {});
+  it.each([["http://localhost:4478"], [undefined]])(
+    "fails with the login command when the stored tokens name %j",
+    async (origin) => {
+      await storeTokens(origin);
+      const c = await checkLogin(tmp, cfg, {});
+      expect(c.ok).toBe(false);
+      expect(c.detail).toContain("are not for http://localhost:4477");
+      expect(c.fix).toContain("docsxai login --backend-url http://localhost:4477 --oauth");
+    },
+  );
+
+  it("fails with the login command when a backend is set and no token exists", async () => {
+    const c = await checkLogin(tmp, cfg, {});
     expect(c.ok).toBe(false);
     expect(c.fix).toContain("docsxai login --backend-url http://localhost:4477 --oauth");
   });

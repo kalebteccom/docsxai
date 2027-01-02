@@ -3,7 +3,7 @@
 // connection or a wrong project id. An agent cannot sign in itself, so the sign-in hints say who
 // has to.
 
-import { BackendClientError } from "@docsxai/engine";
+import { BackendClientError, redactUrlsIn } from "@docsxai/engine";
 import { fail, type ToolContext, type ToolFail } from "./shared.js";
 
 const SIGN_IN_HINT =
@@ -40,7 +40,7 @@ export function backendFailure(e: unknown, ctx: ToolContext = {}): ToolFail | un
     const { status } = e;
     const signIn =
       status === 401 || status === 403 || /no bearer token|refresh failed/.test(e.message);
-    const message = ctx.workspaceRoot ? genericMessage(status, signIn) : e.message;
+    const message = ctx.workspaceRoot ? genericMessage(status, signIn) : redactUrlsIn(e.message);
     if (signIn) return fail(message, SIGN_IN_HINT);
     if (status === 404) {
       return fail(
@@ -61,6 +61,15 @@ export function backendFailure(e: unknown, ctx: ToolContext = {}): ToolFail | un
     return fail(
       "the backend did not answer in time",
       "check that the backend is running and reachable, then retry",
+    );
+  }
+  // fetch refuses a URL it cannot use (user:password in it, say) and quotes that URL.
+  if (e instanceof TypeError && /\bURL\b/.test(e.message)) {
+    return fail(
+      ctx.workspaceRoot
+        ? "the backend URL cannot be used"
+        : `cannot use the backend URL (${redactUrlsIn(e.message)})`,
+      "check backend_url in .docsxai.json: an http(s) URL with no user:password in it",
     );
   }
   if (e instanceof TypeError && /fetch failed/i.test(e.message)) {

@@ -82,6 +82,18 @@ describe("backendFailure", () => {
     }
   });
 
+  it("keeps user:password and the query of a quoted URL out of the error", () => {
+    const quoted = "http://ops" + ":s3cret@h.example/v1/x?sig=abc";
+    const refused = `Request cannot be constructed from a URL that includes credentials: ${quoted}`;
+    for (const e of [new BackendClientError(`moved to ${quoted}`, 400), new TypeError(refused)]) {
+      const r = backendFailure(e);
+      expect(r?.error).toContain("http://h.example/v1/x");
+      expect(r?.error).not.toMatch(/s3cret|sig=/);
+      expect(r?.hint).toContain("check backend_url in .docsxai.json");
+      expect(backendFailure(e, { workspaceRoot: "/srv/root" })?.error).not.toContain("h.example");
+    }
+  });
+
   it("returns undefined for an error that is not a backend failure", () => {
     expect(backendFailure(new Error("disk full"))).toBeUndefined();
     expect(backendFailure("text")).toBeUndefined();

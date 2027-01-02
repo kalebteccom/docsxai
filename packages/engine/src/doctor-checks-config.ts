@@ -11,6 +11,7 @@
 
 import { existsSync, promises as fs, constants as fsConstants } from "node:fs";
 import * as path from "node:path";
+import { storedLoginFor } from "./backend-client-token.js";
 import { redactUrl, redactUrlsIn, shellQuote } from "./cli-messages.js";
 import type { DoctorCheck } from "./doctor-checks.js";
 import { WORKSPACE_CONFIG_FILE } from "./workspace.js";
@@ -210,11 +211,11 @@ export async function checkAppUrl(
 }
 
 /** Backend login state: only meaningful when `backend_url` is set. */
-export function checkLogin(
+export async function checkLogin(
   workspaceDir: string,
   config: Config,
   env: NodeJS.ProcessEnv,
-): DoctorCheck {
+): Promise<DoctorCheck> {
   const backendUrl = typeof config?.backend_url === "string" ? config.backend_url : undefined;
   if (!backendUrl) {
     return {
@@ -225,13 +226,17 @@ export function checkLogin(
     };
   }
   if (env.DOCSX_TOKEN) return { name: "login", ok: true, detail: "DOCSX_TOKEN is set" };
-  if (existsSync(path.join(path.resolve(workspaceDir), ".auth", "backend-token.json"))) {
+  const stored = await storedLoginFor(workspaceDir, backendUrl);
+  if (stored === "this-backend") {
     return { name: "login", ok: true, detail: "OAuth tokens at .auth/backend-token.json" };
   }
   return {
     name: "login",
     ok: false,
-    detail: `not logged in to ${redactUrl(backendUrl)}; push and pull need a token`,
+    detail:
+      stored === "other-backend"
+        ? `the tokens at .auth/backend-token.json are not for ${redactUrl(backendUrl)}; push and pull need new ones`
+        : `not logged in to ${redactUrl(backendUrl)}; push and pull need a token`,
     fix: `docsxai login --backend-url ${shellQuote(redactUrl(backendUrl))} --oauth ${shellQuote(workspaceDir)}, or export DOCSX_TOKEN`,
   };
 }

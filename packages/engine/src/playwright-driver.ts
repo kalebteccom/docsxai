@@ -33,6 +33,12 @@ import {
   type BrowserDriver,
   type ResolvedRedaction,
 } from "./flow-runtime.js";
+import { startEgressProxy } from "./egress-proxy.js";
+import {
+  installOriginHeaders,
+  type HeaderRoutableContext,
+  type OriginHeaders,
+} from "./origin-headers.js";
 import { type StorageState } from "./auth.js";
 import { budget, withTimeout } from "./driver-budget.js";
 import { type NearbyBoxes } from "./obstacles.js";
@@ -59,12 +65,14 @@ export function chromiumExecutablePath(): string | undefined {
 /**
  * Transparent pass-through to `browser.newContext` for auth mechanisms the engine doesn't model
  * itself (HTTP basic, mTLS client certs, static header tokens). The shapes mirror Playwright's
- * context options; the engine never inspects them.
+ * context options, except `originHeaders`, which the engine adds with a route.
  */
 export interface SessionContextOptions {
-  httpCredentials?: { username: string; password: string };
+  httpCredentials?: { username: string; password: string; origin?: string };
   clientCertificates?: unknown[];
   extraHTTPHeaders?: Record<string, string>;
+  /** Headers for requests to one origin only (see `origin-headers.ts`). */
+  originHeaders?: OriginHeaders;
 }
 
 export interface PlaywrightSessionOptions {
@@ -98,7 +106,7 @@ export interface PlaywrightSessionOptions {
   deviceScaleFactor?: number;
   /** Extra `browser.newContext` options, see {@link SessionContextOptions}. Ignored with `connectOverCdp`. */
   contextOptions?: SessionContextOptions;
-  /** Refuse requests to link-local and metadata addresses (see `egress-guard.ts`). Default: `DOCSX_EGRESS_GUARD` in the environment decides. */
+  /** Refuse requests to link-local and metadata addresses (see `egress-guard.ts`); a launched browser also gets the proxy of `egress-proxy.ts`. Default: `DOCSX_EGRESS_GUARD` in the environment decides. */
   egressGuard?: EgressGuardOptions;
 }
 
@@ -164,10 +172,22 @@ export async function launchPlaywrightSession(
       throw e;
     }
   }
-  const browser = await chromium.launch({
-    headless: !opts.headed,
-    ...(opts.chromiumArgs ? { args: opts.chromiumArgs } : {}),
-  });
+  const { originHeaders, ...contextOptions } = opts.contextOptions ?? {};
+  // Playwright answers proxy and site challenges from one credential slot, so a session with HTTP
+  // credentials gets a proxy without its own.
+  const proxy =
+    guard && (await startEgressProxy(guard, { credentials: !contextOptions.httpCredentials }));
+  let browser: Browser;
+  try {
+    browser = await chromium.launch({
+      headless: !opts.headed,
+      ...(opts.chromiumArgs ? { args: opts.chromiumArgs } : {}),
+      ...(proxy ? { proxy: proxy.settings } : {}),
+    });
+  } catch (e) {
+    await proxy?.close();
+    throw e;
+  }
   try {
     // Playwright's `newContext({ storageState })` accepts the `{ cookies, origins }` object directly.
     const context = await browser.newContext({
@@ -176,10 +196,12 @@ export async function launchPlaywrightSession(
       ...(opts.ignoreHTTPSErrors ? { ignoreHTTPSErrors: true } : {}),
       ...(opts.environment ? environmentContextOptions(opts.environment) : {}),
       ...((opts.deviceScaleFactor ?? 1) > 1 ? { deviceScaleFactor: opts.deviceScaleFactor } : {}),
-      ...((opts.contextOptions ?? {}) as BrowserContextOptions),
+      ...(contextOptions as BrowserContextOptions),
       ...egressContextOptions(guard),
     });
     await installEgressGuard(context as unknown as GuardableContext, guard);
+    // Routes run last to first: this one adds the headers, then falls back to the guard's.
+    await installOriginHeaders(context as unknown as HeaderRoutableContext, originHeaders);
     const page = await context.newPage();
     await installClock(page, opts.environment);
     const driver = new PlaywrightDriver(page, opts.docPackRoot ?? ".", opts.outputRoot);
@@ -192,11 +214,13 @@ export async function launchPlaywrightSession(
       close: async () => {
         await context.close().catch(() => {});
         await browser.close().catch(() => {});
+        await proxy?.close();
       },
     };
   } catch (e) {
     // The caller never receives the session, so nothing else would close this browser.
     await browser.close().catch(() => {});
+    await proxy?.close();
     throw e;
   }
 }

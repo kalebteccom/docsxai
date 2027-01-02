@@ -9,6 +9,7 @@ import * as path from "node:path";
 import { chromium } from "playwright-core";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { storageStateFileName } from "../src/auth.js";
+import { saveBackendTokenFile } from "../src/backend-client.js";
 import { main } from "../src/cli.js";
 import {
   buildDoctorChecks,
@@ -286,6 +287,27 @@ roles:
   });
 });
 
+describe("checkAuth, roles without a local session", () => {
+  it.each([
+    ["strategy: pat-header", "signs in on every run, so there is no session to cache"],
+    [
+      "strategy: manual-capture\n    cache: { store: backend }",
+      "is cached on the backend, `run` checks it",
+    ],
+  ])("is informational for %j", async (body, text) => {
+    await fs.mkdir(path.join(tmp, "auth"), { recursive: true });
+    await fs.writeFile(
+      path.join(tmp, "auth", "strategy.yaml"),
+      `schema: docsxai/auth-strategy@1\ndefault_role: editor\nroles:\n  editor:\n    ${body}\n`,
+      "utf8",
+    );
+    const checks = await checkAuth(tmp, NOW);
+    expect(checks).toHaveLength(2);
+    expect(checks[1]).toMatchObject({ ok: true, info: true });
+    expect(checks[1]!.detail).toContain(text);
+  });
+});
+
 describe("checkBackend", () => {
   it("is informational when no backend_url is configured", async () => {
     const c = await checkBackend(tmp, { schema: "docsxai/workspace@1" }, {}, fetch);
@@ -315,12 +337,15 @@ describe("checkBackend", () => {
   it("notes a stored OAuth token file when DOCSX_TOKEN is unset", async () => {
     const stub = createBackendStub({ token: "doctor-token" });
     const base = await stub.listen(0);
-    await fs.mkdir(path.join(tmp, ".auth"), { recursive: true });
-    await fs.writeFile(path.join(tmp, ".auth", "backend-token.json"), "{}", "utf8");
+    const tokens = { access_token: "a", refresh_token: "r", expires_at: 1 };
+    await saveBackendTokenFile(tmp, { ...tokens, backend_origin: base });
     try {
       const c = await checkBackend(tmp, { backend_url: base }, {}, fetch);
       expect(c.ok).toBe(true);
       expect(c.detail).toContain("OAuth tokens at .auth/backend-token.json");
+      await saveBackendTokenFile(tmp, { ...tokens, backend_origin: "http://127.0.0.1:1" });
+      const other = await checkBackend(tmp, { backend_url: base }, {}, fetch);
+      expect(other.detail).toContain("no token, push/pull need DOCSX_TOKEN");
     } finally {
       await stub.close();
     }

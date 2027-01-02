@@ -135,5 +135,6 @@ export async function oauthLogin(opts: OAuthLoginOptions): Promise<BackendTokenF
     access_token: tokens.access_token,
     refresh_token: tokens.refresh_token,
     expires_at: Date.now() + tokens.expires_in * 1000,
+    backend_origin: new URL(base).origin,
   };
 }

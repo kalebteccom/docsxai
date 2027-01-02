@@ -263,20 +263,24 @@ describe("checkWritable: edges", () => {
 describe("checkLogin: edges", () => {
   const backend = { backend_url: "https://api.example.com" };
 
-  it("is informational for a backend_url that is empty or not a string", () => {
-    expect(checkLogin(tmp, { backend_url: "" }, {})).toMatchObject({ ok: true, info: true });
-    expect(checkLogin(tmp, { backend_url: 5 }, {})).toMatchObject({ ok: true, info: true });
-    expect(checkLogin(tmp, null, {})).toMatchObject({ ok: true, info: true });
+  it("is informational for a backend_url that is empty or not a string", async () => {
+    expect(await checkLogin(tmp, { backend_url: "" }, {})).toMatchObject({ ok: true, info: true });
+    expect(await checkLogin(tmp, { backend_url: 5 }, {})).toMatchObject({ ok: true, info: true });
+    expect(await checkLogin(tmp, null, {})).toMatchObject({ ok: true, info: true });
   });
 
-  it("treats an empty DOCSX_TOKEN as no token", () => {
-    const c = checkLogin(tmp, backend, { DOCSX_TOKEN: "" });
+  it("treats an empty DOCSX_TOKEN as no token", async () => {
+    const c = await checkLogin(tmp, backend, { DOCSX_TOKEN: "" });
     expect(c.ok).toBe(false);
     expect(c.detail).toContain("not logged in to https://api.example.com");
   });
 
-  it("leaves the password and query of backend_url out of the line and the command", () => {
-    const c = checkLogin(tmp, { backend_url: withCredentials("https://api.example.com/?k=v") }, {});
+  it("leaves the password and query of backend_url out of the line and the command", async () => {
+    const c = await checkLogin(
+      tmp,
+      { backend_url: withCredentials("https://api.example.com/?k=v") },
+      {},
+    );
     const text = `${c.detail} ${c.fix}`;
     expect(text).not.toContain(PASSWORD);
     expect(text).not.toContain("k=v");
