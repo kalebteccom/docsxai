@@ -32,7 +32,7 @@ import { OBSTACLE_RADIUS, selectObstacles, type NearbyBoxes } from "./obstacles.
 
 /**
  * A redaction with its locator ref already resolved to a concrete selector. `selector` entries are
- * turned into bounding boxes by the driver at capture time (absent/zero-box selectors are skipped
+ * turned into the boxes of every visible match by the driver at capture time (a selector with none is skipped
  * with a stderr warning, never a halt); `region` rects are in CSS pixels and the driver scales
  * them to the screenshot's device-pixel space.
  */

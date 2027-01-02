@@ -43,6 +43,77 @@ describe("PlaywrightDriver.screenshot, capture options (bug 3: mid-transition / 
   });
 });
 
+describe("PlaywrightDriver.screenshot, selector redactions", () => {
+  const box = (x: number) => ({ x, y: 0, width: 2, height: 2 });
+  const white = () => {
+    const png = new PNG({ width: 20, height: 4 });
+    png.data.fill(255);
+    return PNG.sync.write(png);
+  };
+  /** A page whose visible matches of any selector measure as `boxes`; `null` when none shows up. */
+  function pageWith(boxes: Array<ReturnType<typeof box>> | null, calls: string[]): Page {
+    const visible = {
+      first: () => ({
+        waitFor: async (opts: { state: string; timeout: number }) => {
+          calls.push(`wait ${opts.state} ${opts.timeout}`);
+          if (!boxes) throw new Error("timeout");
+        },
+      }),
+      evaluateAll: async () => {
+        calls.push("measure");
+        return boxes;
+      },
+    };
+    return {
+      locator: (selector: string) => ({
+        filter: (opts: { visible: boolean }) => {
+          calls.push(`${selector} visible=${opts.visible}`);
+          return visible;
+        },
+      }),
+      screenshot: async () => {
+        calls.push("screenshot");
+        return white();
+      },
+    } as unknown as Page;
+  }
+  async function shoot(page: Page): Promise<number[]> {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "docsxai-redact-all-"));
+    try {
+      await new PlaywrightDriver(page, tmp).screenshot("s.png", [
+        { selector: ".secret", style: "box" },
+      ]);
+      const png = PNG.sync.read(await fs.readFile(path.join(tmp, "s.png")));
+      // The columns of the first row that are black.
+      return Array.from({ length: png.width }, (_, x) => x).filter((x) => png.data[x * 4] === 0);
+    } finally {
+      await fs.rm(tmp, { recursive: true, force: true });
+    }
+  }
+
+  it("masks every visible match, measured in one call before the screenshot", async () => {
+    const calls: string[] = [];
+    expect(await shoot(pageWith([box(0), box(6), box(12)], calls))).toEqual([0, 1, 6, 7, 12, 13]);
+    expect(calls).toEqual([".secret visible=true", "wait visible 1000", "measure", "screenshot"]);
+  });
+
+  it("warns and still takes the screenshot when nothing visible matches", async () => {
+    const calls: string[] = [];
+    let err = "";
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation((chunk: unknown) => {
+      err += String(chunk);
+      return true;
+    });
+    try {
+      expect(await shoot(pageWith(null, calls))).toEqual([]);
+    } finally {
+      stderr.mockRestore();
+    }
+    expect(err).toContain("redaction selector .secret has no visible box");
+    expect(calls.at(-1)).toBe("screenshot");
+  });
+});
+
 describe("launchPlaywrightSession, setup failure", () => {
   it("closes the launched browser when the context cannot be created", async () => {
     const close = vi.fn(async () => undefined);

@@ -11,6 +11,7 @@ import {
   inferHaltCause,
   launchPlaywrightSession,
   loadWorkspaceConfig,
+  mergePartialRun,
   resolveWorkspacePath,
   resolveWorkspacePathReal,
   runFlow,
@@ -37,6 +38,8 @@ interface PerFlowResult {
   ok: boolean;
   stepsExecuted?: string[];
   annotationCount?: number;
+  /** Why records of steps outside a startFrom / stopAfter run were not kept. */
+  warnings?: string[];
   artifacts?: { annotations: string; screenshots: string[] };
   haltStep?: string;
   haltCause?: string;
@@ -52,7 +55,8 @@ export const runFlowsTool = defineTool({
     "Run the workspace's flows in a real browser, deterministically (no agent, no LLM). " +
     "Screenshots and annotations.json land under docs/<flow>/ and replace the previous output. " +
     "Use it once lint_flows is clean; narrow it with `flow`, and with `startFrom` / " +
-    "`stopAfter` (plus `cdp`) to iterate on one step. Needs the app reachable at `baseUrl` " +
+    "`stopAfter` (plus `cdp`) to iterate on one step, which keeps the output of the steps " +
+    "outside that range. Needs the app reachable at `baseUrl` " +
     "(default: app_url in .docsxai.json), the login auth/strategy.yaml describes when it " +
     "exists (a cached session, or the role's variables), and a Chromium binary. " +
     "Returns { allOk, concurrency, flows }: per flow ok, stepsExecuted, annotationCount and " +
@@ -218,39 +222,20 @@ export const runFlowsTool = defineTool({
           flow.name,
           "annotations.json",
         );
-        // startFrom runs only emit the tail steps' annotations, merge them into the existing
-        // file by step id so the prior steps' records (and screenshots) stay in place.
-        let toWrite = result.annotations;
-        if (args.startFrom) {
-          try {
-            const existing = JSON.parse(
-              await fs.readFile(annotationsPath, "utf8"),
-            ) as typeof result.annotations;
-            // Boxes are in screenshot pixels: earlier steps captured at another scale would be mislabelled.
-            const scaleOf = (f: { device_scale_factor?: number }) => f.device_scale_factor ?? 1;
-            if (
-              Array.isArray(existing?.annotations) &&
-              scaleOf(existing) === scaleOf(result.annotations)
-            ) {
-              const newStepIds = new Set(result.annotations.annotations.map((a) => a.step));
-              toWrite = {
-                ...result.annotations,
-                annotations: [
-                  ...existing.annotations.filter((a) => !newStepIds.has(a.step)),
-                  ...result.annotations.annotations,
-                ],
-              };
-            }
-          } catch {
-            // No existing file, write what we have.
-          }
-        }
+        // With startFrom or stopAfter only part of the flow ran: the other steps keep the records
+        // (and screenshots) they have.
+        const warnings: string[] = [];
+        const toWrite =
+          args.startFrom || args.stopAfter
+            ? await mergePartialRun(annotationsPath, result, flow.steps, (m) => warnings.push(m))
+            : result.annotations;
         await writeFileAtomic(annotationsPath, JSON.stringify(toWrite, null, 2) + "\n", "utf8");
         return {
           flow: flow.name,
           ok: true,
           stepsExecuted: result.steps.map((s) => s.id),
           annotationCount: toWrite.annotations.length,
+          ...(warnings.length > 0 ? { warnings } : {}),
           artifacts: {
             annotations: annotationsPath,
             screenshots: result.steps

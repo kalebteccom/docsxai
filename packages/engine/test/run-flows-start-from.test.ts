@@ -1,5 +1,5 @@
-// `run --start-from` merges the fresh annotations into the file already on disk by step id. A file
-// that is there but unusable is replaced, and the run says the earlier steps are dropped.
+// `run --start-from` and `run --stop-after` merge the fresh annotations into the file already on disk
+// by step id. A file that is there but unusable is replaced, and the run says the other steps are dropped.
 
 import { promises as fs } from "node:fs";
 import { EventEmitter } from "node:events";
@@ -46,12 +46,16 @@ afterEach(async () => {
 
 const annotationsFile = () => path.join(ws, "docs", "f", "annotations.json");
 
-async function runFromB(deviceScaleFactor?: number): Promise<void> {
+async function runFromB(
+  deviceScaleFactor?: number,
+  range: { startFrom?: string; stopAfter?: string } = { startFrom: "b" },
+  steps: string[] = [],
+): Promise<void> {
   const result = await runFlowsInSessions({
     projectDir: ws,
     outputRoot: ws,
-    flows: [{ name: "f", steps: [], locators: {} } as unknown as FlowFile],
-    startFrom: "b",
+    flows: [{ name: "f", steps: steps.map((id) => ({ id })), locators: {} } as unknown as FlowFile],
+    ...range,
     headed: false,
     ignoreHTTPSErrors: false,
     pause: false,
@@ -89,7 +93,7 @@ describe("run --start-from merge", () => {
   it("warns when the existing annotations.json is not valid JSON", async () => {
     await fs.writeFile(annotationsFile(), '{"annotations": [', "utf8");
     await runFromB();
-    expect(lines.join("")).toMatch(/warning: .*annotations\.json cannot be read.*earlier steps/);
+    expect(lines.join("")).toMatch(/warning: .*annotations\.json cannot be read.*other steps/);
     const written = JSON.parse(await fs.readFile(annotationsFile(), "utf8"));
     expect(written.annotations).toHaveLength(1);
   });
@@ -97,7 +101,7 @@ describe("run --start-from merge", () => {
   it("warns when the existing file has no annotations list", async () => {
     await fs.writeFile(annotationsFile(), '{"schema":"other"}', "utf8");
     await runFromB();
-    expect(lines.join("")).toMatch(/warning: .*is not an annotations file.*earlier steps/);
+    expect(lines.join("")).toMatch(/warning: .*is not an annotations file.*other steps/);
   });
 
   it("does not warn when there is no existing file", async () => {
@@ -121,7 +125,7 @@ describe("run --start-from merge", () => {
       "utf8",
     );
     await runFromB(now);
-    expect(lines.join("")).toMatch(/warning: .*device scale.*earlier steps/);
+    expect(lines.join("")).toMatch(/warning: .*device scale.*other steps/);
     const written = JSON.parse(await fs.readFile(annotationsFile(), "utf8"));
     expect(written.annotations).toHaveLength(1);
     expect(written.device_scale_factor).toBe(now);
@@ -141,5 +145,51 @@ describe("run --start-from merge", () => {
     await runFromB(2);
     const written = JSON.parse(await fs.readFile(annotationsFile(), "utf8"));
     expect(written.annotations).toHaveLength(2);
+  });
+});
+
+describe("run of part of a flow, which steps the file keeps", () => {
+  const record = (step: string) => ({ step, selector: `#${step}`, copy: `old ${step}` });
+  async function seed(steps: string[]): Promise<void> {
+    const file = { schema: "docsxai/annotations@1", flow: "f" };
+    const annotations = steps.map(record);
+    await fs.writeFile(annotationsFile(), JSON.stringify({ ...file, annotations }), "utf8");
+  }
+  async function copies(): Promise<string[]> {
+    const file = JSON.parse(await fs.readFile(annotationsFile(), "utf8")) as {
+      annotations: Array<{ copy: string }>;
+    };
+    return file.annotations.map((a) => a.copy);
+  }
+
+  it("--stop-after keeps the later steps, in flow order", async () => {
+    await seed(["a", "b", "c"]);
+    await runFromB(undefined, { stopAfter: "b" }, ["a", "b", "c"]);
+    expect(await copies()).toEqual(["old a", "new b", "old c"]);
+    expect(lines.join("")).toContain("merged");
+  });
+
+  it("--start-from with --stop-after keeps the steps on both sides, in flow order", async () => {
+    await seed(["a", "b", "c"]);
+    await runFromB(undefined, { startFrom: "b", stopAfter: "b" }, ["a", "b", "c"]);
+    expect(await copies()).toEqual(["old a", "new b", "old c"]);
+  });
+
+  it("places a step that had no record yet by its position in the flow", async () => {
+    await seed(["a", "c"]);
+    await runFromB(undefined, { stopAfter: "b" }, ["a", "b", "c"]);
+    expect(await copies()).toEqual(["old a", "new b", "old c"]);
+  });
+
+  it("leaves the record of a step the flow no longer has where it was", async () => {
+    await seed(["a", "gone", "b", "c"]);
+    await runFromB(undefined, { stopAfter: "b" }, ["a", "b", "c"]);
+    expect(await copies()).toEqual(["old a", "old gone", "new b", "old c"]);
+  });
+
+  it("a full run replaces the file", async () => {
+    await seed(["a", "b", "c"]);
+    await runFromB(undefined, {}, ["a", "b", "c"]);
+    expect(await copies()).toEqual(["new b"]);
   });
 });

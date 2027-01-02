@@ -71,6 +71,20 @@ describe("docsxai add-flow", () => {
     expect(err).toMatch(/^add-flow: cannot read /);
   });
 
+  it("leaves a different flow file alone and names --force", async () => {
+    const ws = path.join(tmp, "ws");
+    const from = await guide();
+    const target = path.join(ws, "flows", "open-reports.flow.yaml");
+    await fs.mkdir(path.dirname(target), { recursive: true });
+    await fs.writeFile(target, "name: mine\n");
+    expect(await main(["add-flow", ws, "--from", from])).toBe(1);
+    expect(err).toContain(`${target} already exists with different content`);
+    expect(err).toContain(`next: docsxai add-flow ${ws} --from ${from} --force`);
+    expect(await fs.readFile(target, "utf8")).toBe("name: mine\n");
+    expect(await main(["add-flow", ws, "--from", from, "--force"])).toBe(0);
+    expect(await fs.readFile(target, "utf8")).toContain("name: open-reports");
+  });
+
   it("rejects an unknown flag as before", async () => {
     expect(await main(["add-flow", "ws", "--nmae", "x"])).toBe(2);
     expect(err).toMatch(/unknown flag --nmae/);
@@ -83,7 +97,7 @@ describe("docsxai add-flow", () => {
     expect(START_HERE).toContain("then docsxai add-flow.");
     expect(await main(["--help"])).toBe(0);
     expect(out).toContain(
-      "docsxai add-flow <workspace-dir> --from <flow.md|.yaml> [--name <flow>]",
+      "docsxai add-flow <workspace-dir> --from <flow.md|.yaml> [--name <flow>] [--force]",
     );
     expect(out).not.toMatch(/docsxai calibrate /);
   });

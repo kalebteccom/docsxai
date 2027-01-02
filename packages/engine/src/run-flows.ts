@@ -5,6 +5,7 @@
 // an isolated output root instead of the workspace.
 
 import { promises as fs } from "node:fs";
+import { mergePartialRun } from "./annotations-merge.js";
 import { writeFileAtomic } from "./atomic-write.js";
 import { waitForBrowserClose } from "./browser-wait.js";
 import { type AuthContextOptions, type StorageState } from "./auth.js";
@@ -74,48 +75,6 @@ export interface RunFlowsResult {
   failures: FlowFailure[];
 }
 
-/**
- * Merge a `--start-from` partial run into the annotations file already on disk, by step id. An
- * existing file that cannot be read or is not an annotations file is replaced by the fresh
- * annotations alone, and `warn` says so.
- */
-async function mergeAnnotations(
-  annotationsPath: string,
-  fresh: Awaited<ReturnType<typeof runFlow>>["annotations"],
-  warn: (message: string) => void,
-): Promise<typeof fresh> {
-  let existing: typeof fresh;
-  try {
-    existing = JSON.parse(await fs.readFile(annotationsPath, "utf8")) as typeof fresh;
-  } catch (e) {
-    // No existing file: nothing to merge.
-    if ((e as NodeJS.ErrnoException).code !== "ENOENT") {
-      warn(
-        `${annotationsPath} cannot be read (${(e as Error).message}), the earlier steps are dropped`,
-      );
-    }
-    return fresh;
-  }
-  if (!Array.isArray(existing?.annotations)) {
-    warn(`${annotationsPath} is not an annotations file, the earlier steps are dropped`);
-    return fresh;
-  }
-  // Boxes are in screenshot pixels: earlier steps captured at another scale would be mislabelled.
-  const scaleOf = (f: { device_scale_factor?: number }) => f.device_scale_factor ?? 1;
-  if (scaleOf(existing) !== scaleOf(fresh)) {
-    warn(
-      `${annotationsPath} was captured at device scale ${scaleOf(existing)}, this run at ${scaleOf(fresh)}, the earlier steps are dropped`,
-    );
-    return fresh;
-  }
-  const newStepIds = new Set(fresh.annotations.map((a) => a.step));
-  const merged = [
-    ...existing.annotations.filter((a) => !newStepIds.has(a.step)),
-    ...fresh.annotations,
-  ];
-  return { ...fresh, annotations: merged };
-}
-
 /** Execute `opts.flows`, up to `opts.concurrency` at a time, each in its own browser session. */
 export async function runFlowsInSessions(opts: RunFlowsOptions): Promise<RunFlowsResult> {
   const { projectDir, outputRoot, startFrom, stopAfter, pause } = opts;
@@ -180,17 +139,18 @@ export async function runFlowsInSessions(opts: RunFlowsOptions): Promise<RunFlow
         ...docSegments,
         "annotations.json",
       );
-      // With `startFrom`, only the post-startFrom steps emit annotations, merge them into the
-      // existing file (if any) by step id so the prior steps' annotations stay in place. Same
+      // With `startFrom` or `stopAfter` only part of the flow ran: merge its annotations into the
+      // existing file (if any) by step id so the other steps' annotations stay in place. Same
       // story for screenshots (they live as separate PNGs and are simply not re-captured).
-      const toWrite = startFrom
-        ? await mergeAnnotations(annotationsPath, result.annotations, (m) =>
+      const partial = !!startFrom || !!stopAfter;
+      const toWrite = partial
+        ? await mergePartialRun(annotationsPath, result, flow.steps, (m) =>
             say(`${tag(name)}warning: ${m}\n`),
           )
         : result.annotations;
       await writeFileAtomic(annotationsPath, JSON.stringify(toWrite, null, 2) + "\n", "utf8");
       say(
-        `${tag(name)}${name}, ${result.steps.length} step(s) executed, ${result.annotations.annotations.length} annotation(s) ${startFrom ? "merged" : "written"}\n`,
+        `${tag(name)}${name}, ${result.steps.length} step(s) executed, ${result.annotations.annotations.length} annotation(s) ${partial ? "merged" : "written"}\n`,
       );
       return true;
     } catch (e) {

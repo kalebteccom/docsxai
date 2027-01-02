@@ -388,6 +388,7 @@ export async function cmdAddFlow(args: string[]): Promise<number> {
       fromText: text,
       fromSource: from,
       ...(flowName ? { flowName } : {}),
+      force: flags.get("force") === true,
     });
     process.stdout.write(`add-flow: wrote ${r.flowFilePath}  (${r.flow.steps.length} steps)\n`);
     if (r.wroteStyle) process.stdout.write(`add-flow: wrote default ${r.stylePath}\n`);
@@ -397,10 +398,14 @@ export async function cmdAddFlow(args: string[]): Promise<number> {
     return 0;
   } catch (e) {
     const rerun = `docsxai add-flow ${shellQuote(workspaceDir)} --from ${shellQuote(from)}`;
+    const named = flowName ? `${rerun} --name ${shellQuote(flowName)}` : rerun;
+    const field = e instanceof CalibrateError ? e.field : undefined;
     const next =
-      e instanceof CalibrateError && e.field === "name-flag"
+      field === "name-flag"
         ? `${rerun} --name <flow>`
-        : `fix ${shellQuote(from)}, then ${rerun}`;
+        : field === "exists"
+          ? `${named} --force  (replaces the file), or ${rerun} --name <other-flow>`
+          : `fix ${shellQuote(from)}, then ${rerun}`;
     process.stderr.write(`add-flow: ${withNext((e as Error).message, next)}\n`);
     return 1;
   }

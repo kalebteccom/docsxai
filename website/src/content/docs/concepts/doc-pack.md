@@ -98,7 +98,7 @@ backend lacks, and `pull` verifies every fetched blob against its hash.
 ## Baselines and drift
 
 After a good run, `docsxai baseline` snapshots the pack into `.baseline/`.
-Commit it: it is the "before" that `docsxai diff` compares against, in CI
+Commit it, its `.docsxai-baseline.json` marker included: it is the "before" that `docsxai diff` compares against, in CI
 or locally. Thresholds default to warn at 1% changed pixels and fail at 5%,
 with structural changes warning - all tunable through the diff policy on the
 library surface.

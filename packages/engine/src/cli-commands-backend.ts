@@ -10,18 +10,21 @@ import {
   BackendClient,
   createBackendClient,
   oauthLogin,
-  type RevisionArtifact,
   saveBackendTokenFile,
 } from "./backend-client.js";
 import {
   type DocPackPayloads,
-  fetchScreenshotBlobs,
   readDocPack,
   UnsafePackNameError,
   uploadScreenshotBlobs,
   writeDocPack,
 } from "./doc-pack-io.js";
-import { writeFileAtomic } from "./atomic-write.js";
+import { ensureBackendBinding } from "./backend-binding.js";
+import {
+  downloadRevision,
+  flowsNotInPack,
+  RevisionNotFinalizedError,
+} from "./revision-download.js";
 import { pluginsCli } from "./plugins-cli.js";
 import { loadWorkspaceConfig, resolveWorkspacePath } from "./workspace.js";
 import { bareValueFlagExit, isHttpUrl, workspaceDirProblem } from "./cli-shared.js";
@@ -115,29 +118,6 @@ export async function cmdLogin(args: string[]): Promise<number> {
   }
 }
 
-/** Ensure the workspace has a backend workspace + project to push to; create them on first push. */
-async function ensureBackendBinding(
-  client: BackendClient,
-  projectDir: string,
-  cfg: { backend_workspace_id?: string; backend_project_id?: string },
-  workspaceName: string,
-): Promise<{ wsId: string; projectId: string; createdAny: boolean }> {
-  let wsId = cfg.backend_workspace_id;
-  let projectId = cfg.backend_project_id;
-  let createdAny = false;
-  if (!wsId) {
-    const ws = await client.createWorkspace(workspaceName);
-    wsId = ws.id;
-    createdAny = true;
-  }
-  if (!projectId) {
-    const proj = await client.createProject(wsId, workspaceName);
-    projectId = proj.id;
-    createdAny = true;
-  }
-  return { wsId, projectId, createdAny };
-}
-
 export async function cmdPush(args: string[]): Promise<number> {
   const parsed = parseCommandFlags("push", args);
   if (typeof parsed === "number") return parsed;
@@ -200,20 +180,6 @@ export async function cmdPush(args: string[]): Promise<number> {
       wsCfg,
       path.basename(path.resolve(projectDir)),
     );
-    if (binding.createdAny) {
-      // Persist the new IDs back to .docsxai.json so subsequent push/pull don't re-create.
-      const updated = {
-        ...wsCfg,
-        backend_workspace_id: binding.wsId,
-        backend_project_id: binding.projectId,
-      };
-      await writeFileAtomic(
-        resolveWorkspacePath(projectDir, ".docsxai.json"),
-        JSON.stringify(updated, null, 2) + "\n",
-        "utf8",
-      );
-    }
-
     const rev = await client.createRevision(binding.wsId, binding.projectId, {
       kind: kindArg,
       author,
@@ -251,14 +217,27 @@ export async function cmdPush(args: string[]): Promise<number> {
   }
 }
 
-/** The artifact slots a revision holds; any other name in a revision is not requested. */
-const KNOWN_ARTIFACTS: readonly RevisionArtifact[] = [
-  "flows",
-  "annotations",
-  "screenshots",
-  "style",
-  "locators",
-];
+/** Flow names shown in a warning before the rest become a count. */
+const MAX_NAMES_SHOWN = 10;
+
+/** The warning for local flows that the pulled revision does not have, or `undefined` for none. */
+function localOnlyWarning(names: string[]): string | undefined {
+  if (names.length === 0) return undefined;
+  const shown = names.slice(0, MAX_NAMES_SHOWN).map(sanitizeForTerminal).join(", ");
+  const more = names.length > MAX_NAMES_SHOWN ? `, and ${names.length - MAX_NAMES_SHOWN} more` : "";
+  return withNext(
+    `warning: ${names.length} local flow${names.length === 1 ? " is" : "s are"} not in this revision and stayed in flows/: ${shown}${more}`,
+    "delete flows/<name>.flow.yaml for each one you don't want, the next push uploads the rest",
+  );
+}
+
+/** What to do when there is no finalized revision to pull. */
+function notFinalizedNext(e: RevisionNotFinalizedError, projectDir: string): string {
+  const pull = `docsxai pull ${shellQuote(projectDir)}`;
+  return e.requested === undefined
+    ? `wait for the push to finish, then ${pull}, or push again from the workspace that has the files`
+    : `${pull}  (takes the newest finalized revision)`;
+}
 
 export async function cmdPull(args: string[]): Promise<number> {
   const parsed = parseCommandFlags("pull", args);
@@ -298,32 +277,26 @@ export async function cmdPull(args: string[]): Promise<number> {
   }
 
   try {
-    const rev = await client.getRevision(
+    const pulled = await downloadRevision(
+      client,
       wsCfg.backend_workspace_id,
       wsCfg.backend_project_id,
       revArg,
     );
-    const payloads: Partial<DocPackPayloads> = {};
-    for (const artifact of rev.artifacts) {
-      if (!KNOWN_ARTIFACTS.includes(artifact)) {
-        process.stderr.write(
-          `pull: warning: revision lists the artifact ${JSON.stringify(sanitizeForTerminal(String(artifact)))}, which this docsxai does not know; skipped\n`,
-        );
-        continue;
-      }
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      (payloads as any)[artifact] = await client.getArtifact(
-        wsCfg.backend_workspace_id,
-        wsCfg.backend_project_id,
-        rev.id,
-        artifact,
+    const { revision: rev, payloads, screenshotBytes } = pulled;
+    for (const artifact of pulled.skippedArtifacts) {
+      process.stderr.write(
+        `pull: warning: revision lists the artifact ${JSON.stringify(sanitizeForTerminal(artifact))}, which this docsxai does not know; skipped\n`,
       );
     }
-    // The screenshots artifact is a sha256 manifest, fetch the bytes behind it (integrity-checked).
-    const screenshotBytes = payloads.screenshots
-      ? await fetchScreenshotBlobs(payloads.screenshots, client)
-      : undefined;
+    if (pulled.skippedHead !== undefined) {
+      process.stderr.write(
+        `pull: the head revision ${sanitizeForTerminal(pulled.skippedHead)} is not finalized yet, using ${sanitizeForTerminal(rev.id)}, the newest finalized one\n`,
+      );
+    }
+    const extra = localOnlyWarning(await flowsNotInPack(projectDir, payloads));
     const r = await writeDocPack(projectDir, payloads, screenshotBytes ? { screenshotBytes } : {});
+    if (extra) process.stderr.write(`pull: ${extra}\n`);
     process.stdout.write(
       `pull: revision ${sanitizeForTerminal(rev.id)} (${sanitizeForTerminal(rev.kind)}, ${sanitizeForTerminal(rev.author)}), wrote ${r.filesWritten} file(s) to ${sanitizeForTerminal(projectDir)}\n`,
     );
@@ -335,7 +308,9 @@ export async function cmdPull(args: string[]): Promise<number> {
             `${sanitizeForTerminal(e.message)}\n  why: the revision names a file a workspace would not produce; nothing was written`,
             `docsxai pull ${shellQuote(projectDir)} --rev <older-revision-id>`,
           )
-        : explainBackendFailure(e, wsCfg.backend_url, projectDir);
+        : e instanceof RevisionNotFinalizedError
+          ? withNext(sanitizeForTerminal(e.message), notFinalizedNext(e, projectDir))
+          : explainBackendFailure(e, wsCfg.backend_url, projectDir);
     if (text === undefined) throw e;
     process.stderr.write(`pull: ${text}\n`);
     return 1;

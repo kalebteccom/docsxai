@@ -14,7 +14,7 @@ command is not.
 docsxai init <workspace-dir> [--app-url <url>] [--auth manual-capture|none] [--role <role>] [--ttl <dur>]
                                [--capture-trigger console|button] [--auth-cookie <name>] [--ignore-https-errors]
                                [--persist tmp] [--force] [--example]
-docsxai add-flow <workspace-dir> --from <flow.md|.yaml> [--name <flow>]
+docsxai add-flow <workspace-dir> --from <flow.md|.yaml> [--name <flow>] [--force]
 docsxai inspect <workspace-dir> [--url <url>] [--selector <css>] [--cdp <endpoint>] [--wait <ms>] [--wait-for <css>] [--headed] [--ignore-https-errors] [--role <role>]
 docsxai run <workspace-dir> [--flow <name>] [--base-url <url>] [--headed] [--ignore-https-errors] [--stop-after <step-id>] [--start-from <step-id>] [--variant <id>] [--cdp <endpoint>] [--pause] [--concurrency <N>] [--device-scale-factor <1-4>]
 docsxai run <workspace-dir> --verify-determinism [--runs <2-5>] [--format text|md|json] [--flow <name>] [--base-url <url>] [--concurrency <N>]
@@ -189,6 +189,9 @@ host agent - that is the plugin's add-flow skill (`/docsxai:add-flow`), which th
 flow-file; this CLI command covers only the deterministic structured-input
 case. `--name <flow>` overrides the flow name.
 
+When `flows/<name>.flow.yaml` already exists with different content, `add-flow` leaves
+it as it is and exits 1. `--force` replaces it.
+
 ```text wrap preserveIndent=false hangingIndent=4
 $ docsxai add-flow ~/docsxai/my-app --from ./guides/publish-post.md
 add-flow: wrote ~/docsxai/my-app/flows/publish-post.flow.yaml  (5 steps)
@@ -254,6 +257,8 @@ before Playwright's own text.
   (pair with `--flow <name>`). For a slow backend op, give a step a
   `wait_for` of the form `{ selector: $x, timeout_ms: 180000 }` - a per-step
   override of the default ~30s selector-wait timeout.
+  The new annotations merge into the existing `annotations.json` by step id, so the
+  later steps keep their annotations and screenshots.
   A step id that no selected flow has exits 2 before the browser launches,
   and so does an unknown `--start-from` id.
 - `--start-from <step-id> --flow <name>` SKIPS every step before
@@ -261,8 +266,10 @@ before Playwright's own text.
   Pair with `--cdp` to attach to a Chrome already in the post-prior-steps
   state (left over from a paused previous run, say) and iterate on a new
   tail step in seconds without re-walking the whole `extends` chain. New
-  annotations MERGE into the existing `annotations.json` by step id; prior
-  steps' annotations and screenshots are preserved.
+  annotations MERGE into the existing `annotations.json` by step id, in flow
+  order; the other steps' annotations and screenshots are preserved, also with
+  `--stop-after`. `browser_build` is left out of the file when the kept steps were
+  captured with another browser build.
 - `--variant <id>` runs one variant of a flow with a [matrix](/reference/flow-file/#matrix),
   for example `es-ES.dark.mobile`. Every variant gets its own browser session and
   writes to `docs/<flow>/<variant>/`; without `--variant` they all run.
@@ -788,6 +795,13 @@ Snapshots the doc pack - `flows/`, `docs/<flow>/*.md`, `annotations.json`,
 against in CI. Refresh replaces the previous snapshot whole, so stale
 leftovers never read as drift.
 
+Each baseline holds a marker file, `.docsxai-baseline.json`; commit it with the rest.
+`diff` ignores it. `--out` replaces an existing `flows/` or `docs/` only when the
+directory has the marker, or when the two hold nothing but what a baseline writes.
+Otherwise it changes nothing and exits 1: pass an empty or another directory. An
+`--out` that is the workspace, a directory above it, or inside its `flows/` or
+`docs/` exits 2.
+
 `baseline` reads only `docs/<flow>/screenshots/` and `docs/<flow>/annotations.json`. A
 flow with a [matrix](/reference/flow-file/#matrix) writes one directory per variant
 below those paths, so its screenshots are not in the baseline.
@@ -949,7 +963,8 @@ query string or fragment.
 (an invalid `docs/style.json`, or a screenshot you may not read) exits 1 naming the
 file, and nothing is created on the backend. A flow file, annotations file, screenshot, `style.yaml`, `style.json`
 or `locators.yaml` that is a symlink to a file outside the workspace is left out of
-the pack. The ids `push` records in `.docsxai.json` are written atomically.
+the pack. The ids `push` records in `.docsxai.json` are written atomically, each one
+as soon as the backend has created it.
 
 ```text wrap preserveIndent=false hangingIndent=4
 $ docsxai push ~/docsxai/my-app --kind run --author ci
@@ -959,12 +974,20 @@ push: revision 1d4f0c9a-6f4e-4b9a-9a3e-7f1d2b8c5e10 (run, ci) on http://127.0.0.
 
 ### `docsxai pull`
 
-Fetches a revision's artifacts back into the workspace files (default:
-`head`; `--rev <id>` for a named revision). Useful for syncing with
+Fetches a revision's artifacts back into the workspace files (default: the newest
+finalized revision; `--rev <id>` for a named one). Useful for syncing with
 someone else's edits or rolling back. Fetched screenshot blobs are
 verified against their sha256 before they touch disk. `pull` asks the backend only
 for the artifact names `flows`, `annotations`, `screenshots`, `style` and `locators`
 and prints a warning for any other name in the revision.
+
+A revision is finalized once its push has uploaded everything, and `pull` takes only
+finalized revisions. When `head` is not finalized yet, `pull` goes back to the newest
+finalized revision, among the newest 50, and names it on stderr. When there is none, or
+`--rev` names one that is not finalized, it exits 1 and writes nothing.
+
+`pull` deletes no flow. Local flows that the revision does not have stay in `flows/`, and
+the next `push` uploads them. A warning lists the first ten.
 
 The doc pack is written as one transaction. `pull` stages every file next to its
 target first and then renames them all into place; a failure while staging changes

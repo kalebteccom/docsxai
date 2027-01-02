@@ -41,6 +41,7 @@ import { type NearbyBoxes } from "./obstacles.js";
 import { HIDDEN_ATTR, markHidden, unmarkHidden } from "./page-hide.js";
 import { collectNearbyBoxes } from "./page-nearby-boxes.js";
 import { awaitSettled, runSettle } from "./page-settle.js";
+import { visibleRects } from "./page-visible-rects.js";
 import { applyRedactions, type RedactionBox } from "./redact.js";
 import { resolveUploadPath } from "./upload-path.js";
 import { resolveWorkspacePathReal } from "./workspace.js";
@@ -380,62 +381,8 @@ export class PlaywrightDriver implements BrowserDriver {
       return null;
     }
     return loc
-      .evaluate((el: unknown) => {
-        const e = el as {
-          getBoundingClientRect: () => { left: number; top: number; right: number; bottom: number };
-          parentElement: unknown;
-          ownerDocument: {
-            defaultView: {
-              innerWidth: number;
-              innerHeight: number;
-              devicePixelRatio: number;
-              getComputedStyle: (n: unknown) => {
-                overflow: string;
-                overflowX: string;
-                overflowY: string;
-              };
-            };
-          };
-        };
-        const view = e.ownerDocument.defaultView;
-        const r = e.getBoundingClientRect();
-        let x = r.left,
-          y = r.top,
-          right = r.right,
-          bottom = r.bottom;
-        let cur = e.parentElement as {
-          getBoundingClientRect: () => { left: number; top: number; right: number; bottom: number };
-          parentElement: unknown;
-        } | null;
-        while (cur) {
-          const cs = view.getComputedStyle(cur);
-          if (
-            cs.overflow !== "visible" ||
-            cs.overflowX !== "visible" ||
-            cs.overflowY !== "visible"
-          ) {
-            const cr = cur.getBoundingClientRect();
-            if (cr.left > x) x = cr.left;
-            if (cr.top > y) y = cr.top;
-            if (cr.right < right) right = cr.right;
-            if (cr.bottom < bottom) bottom = cr.bottom;
-          }
-          cur = cur.parentElement as typeof cur;
-        }
-        if (x < 0) x = 0;
-        if (y < 0) y = 0;
-        if (right > view.innerWidth) right = view.innerWidth;
-        if (bottom > view.innerHeight) bottom = view.innerHeight;
-        if (right <= x || bottom <= y) return null;
-        // `getBoundingClientRect` + innerWidth/Height are CSS pixels; `page.screenshot()` produces a
-        // *device-pixel* image (CSS × devicePixelRatio, e.g. ~2× on a Retina/zoomed Chrome attached
-        // over CDP). The viewer scales the bbox by clientWidth/naturalWidth where naturalWidth is the
-        // PNG's device-pixel width, so the stored bbox must be in that same device-pixel space or the
-        // halo lands at CSS-coords-÷-dpr (badly mispositioned, and a wrong target rect throws the
-        // callout into a clamped sliver). Scale here. dpr === 1 (headless default) → no-op.
-        const dpr = view.devicePixelRatio || 1;
-        return { x: x * dpr, y: y * dpr, width: (right - x) * dpr, height: (bottom - y) * dpr };
-      })
+      .evaluate(visibleRects)
+      .then((rects) => rects[0] ?? null)
       .catch(() => null);
   }
   async nearbyBoxes(
@@ -477,24 +424,38 @@ export class PlaywrightDriver implements BrowserDriver {
   }
 
   /**
-   * Resolve redactions to pixel rects in the screenshot's device-pixel space: selector entries via
-   * {@link boundingBox} (already dpr-scaled), fixed regions scaled by the page's devicePixelRatio.
-   * A selector matching nothing on-page is skipped with a warning, an absent element is vacuously
-   * redacted; halting would punish flows for UI that legitimately isn't there.
+   * Visible rect of every element `selector` matches, in the screenshot's device-pixel space. Waits
+   * up to `timeoutMs` for the first visible match, then measures all of them in one round trip.
+   * Hidden matches are left out. Empty when nothing visible turns up in time.
+   */
+  private async visibleBoxes(selector: string, timeoutMs: number): Promise<BoundingBox[]> {
+    const visible = this.page.locator(selector).filter({ visible: true });
+    try {
+      await visible.first().waitFor({ state: "visible", timeout: timeoutMs });
+      return await visible.evaluateAll(visibleRects);
+    } catch {
+      return [];
+    }
+  }
+
+  /**
+   * Resolve redactions to pixel rects in the screenshot's device-pixel space: selector entries to
+   * the box of every visible match ({@link visibleBoxes}), fixed regions scaled by the page's
+   * devicePixelRatio. A selector with no visible match is skipped with a warning, an absent element
+   * is vacuously redacted; halting would punish flows for UI that legitimately isn't there.
    */
   private async resolveRedactionBoxes(redactions: ResolvedRedaction[]): Promise<RedactionBox[]> {
     const boxes: RedactionBox[] = [];
     let dpr: number | undefined;
     for (const r of redactions) {
       if ("selector" in r) {
-        const bbox = await this.boundingBox(r.selector, 1000);
-        if (!bbox || bbox.width <= 0 || bbox.height <= 0) {
+        const found = await this.visibleBoxes(r.selector, 1000);
+        if (found.length === 0) {
           process.stderr.write(
             `screenshot: redaction selector ${r.selector} has no visible box, so it was skipped\n`,
           );
-          continue;
         }
-        boxes.push({ ...bbox, style: r.style });
+        for (const box of found) boxes.push({ ...box, style: r.style });
       } else {
         dpr ??= await this.page.evaluate(
           () => (globalThis as { devicePixelRatio?: number }).devicePixelRatio || 1,

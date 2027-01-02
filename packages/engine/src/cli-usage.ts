@@ -8,7 +8,7 @@ Usage:
   docsxai init <workspace-dir> [--app-url <url>] [--auth manual-capture|none] [--role <role>]
       [--ttl <dur>] [--capture-trigger console|button] [--auth-cookie <name>]
       [--ignore-https-errors] [--persist tmp] [--force] [--example]
-  docsxai add-flow <workspace-dir> --from <flow.md|.yaml> [--name <flow>]
+  docsxai add-flow <workspace-dir> --from <flow.md|.yaml> [--name <flow>] [--force]
   docsxai inspect <workspace-dir> [--url <url>] [--selector <css>] [--cdp <endpoint>]
       [--wait <ms>] [--wait-for <css>] [--headed] [--ignore-https-errors] [--role <role>]
   docsxai run <workspace-dir> [--flow <name>] [--base-url <url>] [--headed]
@@ -57,7 +57,8 @@ Notes:
   • run / capture-auth read app_url + ignore_https_errors from .docsxai.json if you don't pass the flags.
   • run launches Chromium; if no browser binary is present, install one:  npx playwright-core install chromium
   • --ignore-https-errors accepts self-signed/invalid TLS (e.g. an app's local HTTPS dev cert)
-  • run --stop-after <step-id> runs only a prefix of the flow (up to & incl. that step); --pause keeps the
+  • run --stop-after <step-id> runs only a prefix of the flow (up to & incl. that step; later steps keep
+    their annotations and screenshots); --pause keeps the
     (headed) browser open at the last step run, so you can inspect the live state mid-flow when calibrating
     (pair with --flow <name>). For waiting on a slow backend op, give a step a wait_for of the form
     { selector: $x, timeout_ms: 180000 }, a per-step override of the default ~30s selector-wait timeout.
@@ -75,7 +76,7 @@ Notes:
     the inverse of --stop-after. Pair with --cdp to attach to a Chrome that's already in the post-prior-steps
     state (e.g. left over from a paused previous run) and iterate on the new tail step in seconds rather
     than re-walking the whole extends chain. New annotations MERGE into the existing annotations.json by
-    step id; the prior steps' annotations and screenshots are preserved.
+    step id; the other steps' annotations and screenshots are preserved.
   • A flow with a top-level \`matrix:\` (locales, color_schemes, viewports) expands into one variant per
     combination. run gives each variant its own Chromium session and writes docs/<flow>/<variant>/
     {screenshots/, annotations.json, halts/} (variant id: <locale>.<scheme>.<viewport>, axes the matrix
@@ -118,7 +119,8 @@ Notes:
     YAML, or a .md with a yaml fenced block) and writes flows/<name>.flow.yaml + a default docs/style.yaml.
     Loose-prose descriptions / live element-picking need the host agent, that's the /docsxai:add-flow *skill*
     (see the plugin), which then refines/produces the flow-file; this CLI command covers only the
-    deterministic structured-input case.
+    deterministic structured-input case. A flow file that is already there with different content is
+    left alone (exit 1) unless --force is given.
   • lint runs pure-static checks across the workspace's flow-files, no Playwright, no live page. Rules:
     R001 (deep extends chain), R002 (annotation anchored to a likely-unmounting click/navigate target),
     R003 (selector wait_for with no timeout_ms on a long-async-looking step), R004 (bare [data-*=…]
@@ -163,7 +165,8 @@ Notes:
     always produces a byte-identical archive.
   • baseline snapshots the doc pack, flows/, docs/<flow>/*.md, annotations.json, screenshots/, and
     docs/locators.yaml, into <ws>/.baseline/ (or --out <dir>). Commit the baseline: it's the "before"
-    that diff compares against in CI.
+    that diff compares against in CI. --out replaces an existing flows/ or docs/ only when they come
+    from a baseline.
   • diff compares the workspace against a baseline (default <ws>/.baseline/, or --against <dir>) and
     emits a deterministic drift report: per flow, step field deltas (id-keyed), annotation moves,
     screenshot pixel diffs (changed-pixel count / % / changed-region bbox; dimension changes flagged
@@ -222,8 +225,9 @@ Notes:
     and POSTs it as a new revision against the backend named in .docsxai.json (backend_url +
     optionally backend_workspace_id / backend_project_id; created on first push if absent and
     persisted to the config). --kind defaults to "calibrate"; --author defaults to the OS user.
-  • pull fetches a revision's artifacts back into the workspace files (default: HEAD). Useful for
-    syncing with someone else's edits or rolling back to a named revision.
+  • pull fetches a revision's artifacts back into the workspace files (default: the newest finalized
+    revision). Useful for syncing with someone else's edits or rolling back to a named revision. It
+    deletes no flow: local flows the revision lacks are kept and listed.
   • A command that works on a workspace takes its directory as the first argument. Reports and data go to
     stdout; progress lines and warnings go to stderr where a command already splits them. Output has no
     colour. An error prints \`<command>: what failed\`, then \`next: <command to run>\` when there is one.

@@ -3,6 +3,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  listFlowNamesInside,
+  readFileInside,
   resolveWorkspacePath,
   resolveWorkspacePathReal,
   WorkspacePathEscapeError,
@@ -80,6 +82,53 @@ describe("resolveWorkspacePathReal", () => {
     await fs.symlink(path.join(ws, "docs"), path.join(ws, "docs-link"));
     await expect(resolveWorkspacePathReal(ws, "docs-link", "x.png")).resolves.toBe(
       path.join(ws, "docs-link", "x.png"),
+    );
+  });
+
+  it("rejects a symlink to a file outside the workspace that does not exist yet", async () => {
+    const ws = path.join(tmp, "ws3");
+    await fs.mkdir(path.join(ws, "flows"), { recursive: true });
+    await fs.symlink(path.join(tmp, "missing.yaml"), path.join(ws, "flows", "a.flow.yaml"));
+    await expect(resolveWorkspacePathReal(ws, "flows", "a.flow.yaml")).rejects.toThrow(
+      WorkspacePathEscapeError,
+    );
+    await expect(readFileInside(ws, "flows", "a.flow.yaml")).resolves.toBeNull();
+    await expect(listFlowNamesInside(ws)).resolves.toEqual([]);
+  });
+
+  it("rejects a path below a symlinked directory outside that does not exist yet", async () => {
+    const ws = path.join(tmp, "ws4");
+    await fs.mkdir(ws);
+    await fs.symlink(path.join("..", "later"), path.join(ws, "docs"));
+    await expect(resolveWorkspacePathReal(ws, "docs", "f", "annotations.json")).rejects.toThrow(
+      WorkspacePathEscapeError,
+    );
+  });
+
+  it("follows each link of a target in turn, so `..` counts from where the link leads", async () => {
+    const ws = path.join(tmp, "ws5");
+    await fs.mkdir(path.join(tmp, "elsewhere", "deep"), { recursive: true });
+    await fs.mkdir(ws);
+    await fs.symlink(path.join(tmp, "elsewhere", "deep"), path.join(ws, "hop"));
+    // Read as text this is `ws5/file`; through the link it is `elsewhere/file`.
+    await fs.symlink("hop/../file", path.join(ws, "a"));
+    await expect(resolveWorkspacePathReal(ws, "a")).rejects.toThrow(WorkspacePathEscapeError);
+  });
+
+  it("rejects a symlink that loops", async () => {
+    const ws = path.join(tmp, "ws6");
+    await fs.mkdir(ws);
+    await fs.symlink("b", path.join(ws, "a"));
+    await fs.symlink("a", path.join(ws, "b"));
+    await expect(resolveWorkspacePathReal(ws, "a")).rejects.toThrow(WorkspacePathEscapeError);
+  });
+
+  it("allows a symlink to a file inside the workspace that does not exist yet", async () => {
+    const ws = path.join(tmp, "ws7");
+    await fs.mkdir(path.join(ws, "flows"), { recursive: true });
+    await fs.symlink("later.yaml", path.join(ws, "flows", "a.flow.yaml"));
+    await expect(resolveWorkspacePathReal(ws, "flows", "a.flow.yaml")).resolves.toBe(
+      path.join(ws, "flows", "a.flow.yaml"),
     );
   });
 
