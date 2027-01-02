@@ -28,7 +28,7 @@ All notable changes to this project. Format loosely follows [Keep a Changelog](h
 
 - **Webhook `wiki-push` exports the pages and publishes them**, as one page or one per flow. It publishes nothing when the run fails, and the run summary lists the page ids for `page_map`. `viewer-refresh` reports the full hash of the stored landing page.
 - **A push that stops midway is completed by the next one.** Confluence, Guru and SharePoint pages are written again whichever version of the pack comes next, and Guru does not create its cards twice after a failed first push.
-- **`notion:push` uploads images before it changes a page**, keeps blocks that hold a nested page or database, retries a 529, and refuses two screenshots that reduce to one file name.
+- **`notion:push` uploads images before it changes a page**, keeps blocks that hold a nested page or database, retries a 529, refuses two screenshots that reduce to one file name, and keeps its state when a manifest write stops halfway.
 - **`gitbook:push` publishes pages with more than 20 screenshots** and picks a free slug when another page has the one it wants. `guru:push` refuses section and screenshot names over 200 characters.
 - **A redaction selector masks every visible element it matches.** A redaction that cannot be measured, such as a selector that does not parse, fails the step and no screenshot is written.
 - **`pull` takes the newest finalized revision** and lists local flows the revision does not have.

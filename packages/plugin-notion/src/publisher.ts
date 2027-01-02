@@ -11,8 +11,8 @@
 // pack costs a lookup of the manifest page, a read of it and zero writes. The manifest is written
 // last, and a page whose rewrite did not finish is recorded with an empty hash, so a push that
 // fails midway redoes exactly that page. The new manifest is appended before the old one is deleted,
-// so a manifest write that stops leaves a complete one to read. The manifest can also name the project the target belongs
-// to; a push for another one is refused before any write.
+// so a manifest write that stops leaves a complete one to read. The manifest can also name the
+// project the target belongs to; a push for another one is refused before any write.
 //
 // Writing a page goes in this order: upload its images, create the page or set its title, delete
 // the old content blocks, append the new ones. Notion has no call that replaces children.
@@ -214,8 +214,9 @@ async function loadManifest(
   if (truncated) throw new Error(`notion: manifest page ${pageId} is not a docsxai manifest`);
   const text = children.map((c) => c.codeText ?? "").join("");
   // A first write that died after creating the page leaves it with no JSON, and so does a page
-  // emptied by hand or by a plugin version that cleared it before writing. That is no manifest, so the pages are redone (and may be created a second time)
-  // instead of every later push failing. A page with JSON that is not a manifest still refuses.
+  // emptied by hand or by a plugin version that cleared it before writing. That is no manifest, so
+  // the pages are redone (and may be created a second time) instead of every later push failing. A
+  // page with JSON that is not a manifest still refuses.
   if (text.trim() === "" && children.every((c) => c.type === "paragraph" || c.type === "code")) {
     log.warn(
       `manifest page ${pageId} is empty, so it names no pages and no project; every page is written again and may be created a second time`,

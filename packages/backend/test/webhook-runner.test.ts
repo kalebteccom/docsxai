@@ -199,8 +199,12 @@ describe("SpawnRunner", () => {
       store,
       engineBin: FAKE_BIN,
       strategy: async () => {
-        await fs.promises.readFile("/srv/docsxai-private/config.json");
-        return { strategy: "fake", ok: true, detail: "unreachable" };
+        const e = await fs.promises
+          .readFile("/srv/docsxai-private/config.json")
+          .then(() => new Error("unreachable"))
+          .catch((err: unknown) => err as Error);
+        e.message += `\n${"x".repeat(2000)}end`;
+        throw e;
       },
     });
     try {
@@ -212,7 +216,10 @@ describe("SpawnRunner", () => {
     expect(history).toContain("strategy failed: ENOENT");
     expect(history).toContain("'[path]'");
     expect(history).not.toContain("/srv");
+    expect(history).not.toContain("\n");
+    expect(history.length).toBeLessThan(700);
     expect(logged).toContain("/srv/docsxai-private/config.json");
+    expect(logged).toContain("xend");
   });
 
   it("runs against a pinned (non-head) revision id", async () => {

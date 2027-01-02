@@ -221,6 +221,16 @@ export async function launchPlaywrightSession(
   }
 }
 
+/** Longest wait for the page to measure the matches of a redaction selector. */
+const MEASURE_TIMEOUT_MS = 30_000;
+
+/** A rejection handler that reports `what` as a {@link RedactionError}. */
+function cannotMeasure(what: string): (e: Error) => never {
+  return (e) => {
+    throw new RedactionError(`cannot measure ${what}: ${e.message.split("\n")[0]}`, e);
+  };
+}
+
 export class PlaywrightDriver implements BrowserDriver {
   private readonly outputRoot: string;
 
@@ -424,19 +434,19 @@ export class PlaywrightDriver implements BrowserDriver {
 
   /**
    * Visible rect of every element `selector` matches, in the screenshot's device-pixel space. Waits
-   * up to `timeoutMs` for the first visible match, then measures all of them in one round trip.
-   * Hidden matches are left out. Empty when nothing visible turns up in time; any other problem (a
-   * selector that does not parse, a page that cannot be measured) throws.
+   * up to `timeoutMs` for the first visible match, then measures all of them in one round trip, also
+   * after a wait that ran out: a busy page can have matches it had no time to report. Hidden matches
+   * are left out. Empty when nothing visible matches; any other problem (a selector that does not
+   * parse, a page that cannot be measured) throws.
    */
   private async visibleBoxes(selector: string, timeoutMs: number): Promise<BoundingBox[]> {
     const visible = this.page.locator(selector).filter({ visible: true });
     try {
       await visible.first().waitFor({ state: "visible", timeout: timeoutMs });
     } catch (e) {
-      if (e instanceof errors.TimeoutError) return [];
-      throw e;
+      if (!(e instanceof errors.TimeoutError)) throw e;
     }
-    return visible.evaluateAll(visibleRects);
+    return withTimeout(visible.evaluateAll(visibleRects), MEASURE_TIMEOUT_MS);
   }
 
   /**
@@ -451,10 +461,9 @@ export class PlaywrightDriver implements BrowserDriver {
     let dpr: number | undefined;
     for (const r of redactions) {
       if ("selector" in r) {
-        const found = await this.visibleBoxes(r.selector, 1000).catch((e: Error) => {
-          const reason = e.message.split("\n")[0];
-          throw new RedactionError(`cannot measure redaction selector ${r.selector}: ${reason}`, e);
-        });
+        const found = await this.visibleBoxes(r.selector, 1000).catch(
+          cannotMeasure(`redaction selector ${r.selector}`),
+        );
         if (found.length === 0) {
           process.stderr.write(
             `screenshot: redaction selector ${r.selector} has no visible box, so it was skipped\n`,
@@ -462,9 +471,9 @@ export class PlaywrightDriver implements BrowserDriver {
         }
         for (const box of found) boxes.push({ ...box, style: r.style });
       } else {
-        dpr ??= await this.page.evaluate(
-          () => (globalThis as { devicePixelRatio?: number }).devicePixelRatio || 1,
-        );
+        dpr ??= await this.page
+          .evaluate(() => (globalThis as { devicePixelRatio?: number }).devicePixelRatio || 1)
+          .catch(cannotMeasure("the page for a redaction region"));
         boxes.push({
           x: r.region.x * dpr,
           y: r.region.y * dpr,

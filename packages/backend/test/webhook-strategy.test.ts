@@ -361,7 +361,7 @@ ${body}
       strategy: "wiki-push",
       ok: false,
       detail: 'publishing stopped: upload failed with status 500; page ids {"project":"1000"}',
-      log: "publishing stopped: upload failed with status 500",
+      log: "publishing stopped: upload failed\nwith status 500",
     });
   });
 

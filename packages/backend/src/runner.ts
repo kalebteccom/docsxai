@@ -14,6 +14,7 @@ import { engineRunArgv } from "./engine-argv.js";
 import { webhookEngineEnv } from "./engine-env.js";
 import { denyPrivateAppUrl } from "./app-url.js";
 import { MaterializeError, materializeDocPack } from "./materialize.js";
+import { quote } from "./publish-summary.js";
 import { serverPathHider } from "./server-paths.js";
 import type { BackendStore } from "./store.js";
 import type { WebhookJob } from "./webhook.js";
@@ -240,7 +241,8 @@ export class SpawnRunner {
       strategyResult = {
         strategy: job.config.strategy,
         ok: false,
-        detail: `strategy failed: ${(e as Error).message}`,
+        detail: `strategy failed: ${quote((e as Error).message, workspaceDir)}`,
+        log: `strategy failed: ${(e as Error).message}`,
       };
     }
     if (!strategyResult.ok) {

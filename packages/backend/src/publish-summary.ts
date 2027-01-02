@@ -29,7 +29,7 @@ const clip = (text: string, max: number): string =>
   text.length > max ? `${text.slice(0, max)}...` : text;
 
 /** A publisher's own text for a detail. Paths are hidden before the cut, which could otherwise split one. */
-const quote = (text: string, workspaceDir: string): string =>
+export const quote = (text: string, workspaceDir: string): string =>
   clip(serverPathHider(workspaceDir)(oneLine(text)), MAX_WARNING_LENGTH);
 
 /** `; page ids {"<section>":"<id>",...}` with whole pairs only, or nothing when no page names a section. */
