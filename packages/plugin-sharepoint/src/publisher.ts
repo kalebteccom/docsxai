@@ -8,8 +8,9 @@
 // every file this plugin wrote. A push compares the local sha256 of each file with the
 // manifest and uploads only what differs. An unchanged pack costs one read and zero writes.
 // The manifest is written before the first upload and after the last one (see manifest.ts), so a
-// push that stops midway is redone for the missing files. A file the manifest does not list is
-// never replaced, unless `force` is set.
+// push that stops midway is redone for the missing files. Without `force`, a push replaces a file
+// only when the manifest records an upload of it, or when its bytes hash to what an earlier push
+// that stopped midway was storing at that path.
 //
 // The bearer token is read from the environment variable named in `secretsEnv.token` and is
 // masked as `<SHAREPOINT_TOKEN>` in every error and log line.
@@ -37,6 +38,7 @@ import {
 import { readRegularFile } from "./read-file.js";
 import {
   assertGraphBaseUrl,
+  type ConflictBehavior,
   DEFAULT_GRAPH_URL,
   GraphClient,
   type GraphClientOptions,
@@ -255,7 +257,7 @@ async function uploadsFor(
 }
 
 /**
- * Library-relative paths this push uploads, decided before any request that writes. Every file is
+ * Library-relative paths this push uploads and their hashes, decided before any request that writes. Every file is
  * read here and again when it is uploaded, which keeps one document in memory at a time.
  */
 async function changedFiles(
@@ -263,12 +265,12 @@ async function changedFiles(
   documents: readonly AdfDocument[],
   config: SharePointPublishConfig,
   manifest: FolderManifest,
-): Promise<Set<string>> {
-  const changed = new Set<string>();
+): Promise<Map<string, string>> {
+  const changed = new Map<string, string>();
   for (const doc of documents) {
     const { page, images } = await uploadsFor(workspaceDir, doc, config.title_prefix);
     for (const u of [...images, page]) {
-      if (config.force || manifest.entry(u.rel)?.sha256 !== u.sha256) changed.add(u.rel);
+      if (config.force || manifest.entry(u.rel)?.sha256 !== u.sha256) changed.set(u.rel, u.sha256);
     }
   }
   return changed;
@@ -320,17 +322,21 @@ export function createSharePointPublisher(
         const push = async (u: Upload): Promise<boolean> => {
           if (!pending.delete(u.rel)) return false;
           const target = `${config.folder}/${u.rel}`;
-          const conflict = config.force || manifest.wasListed(u.rel) ? "replace" : "fail";
+          const upload = (conflict: ConflictBehavior) =>
+            client.upload(target, u.data, u.contentType, conflict);
+          const mayReplace = config.force === true || manifest.wasWritten(u.rel);
           try {
-            const item = await client.upload(target, u.data, u.contentType, conflict);
-            manifest.record(u.rel, u.sha256, u.data.byteLength, item);
-          } catch (e) {
-            if (notStored(e)) manifest.unmark(u.rel);
-            if (conflict === "fail" && e instanceof GraphHttpError && e.status === 409) {
+            const item = await upload(mayReplace ? "replace" : "fail").catch(async (e: unknown) => {
+              if (mayReplace || !(e instanceof GraphHttpError) || e.status !== 409) throw e;
+              if (await manifest.holdsEarlierAttempt(u.rel)) return upload("replace");
+              manifest.forget(u.rel);
               throw new Error(
                 `sharepoint: ${target} already exists and is not in the docsxai manifest, move or rename it, or set config.force to replace it`,
               );
-            }
+            });
+            manifest.record(u.rel, u.sha256, u.data.byteLength, item);
+          } catch (e) {
+            if (notStored(e)) manifest.unmark(u.rel);
             throw e;
           }
           return true;
@@ -346,7 +352,7 @@ export function createSharePointPublisher(
             for (const image of images) wrote = (await push(image)) || wrote;
             wrote = (await push(page)) || wrote;
             const entry = manifest.entry(page.rel)!;
-            const existed = manifest.wasListed(page.rel);
+            const existed = manifest.wasWritten(page.rel);
             const action = !wrote ? "unchanged" : existed ? "updated" : "created";
             log.info(`section ${quoted(doc.section)}: ${action} (${config.folder}/${page.rel})`);
             pages.push({
@@ -359,7 +365,7 @@ export function createSharePointPublisher(
         } catch (e) {
           failure = { error: e };
           // Files the push never got to keep the entry they had.
-          for (const rel of pending) manifest.unmark(rel);
+          for (const rel of pending.keys()) manifest.unmark(rel);
         }
         // The manifest still records what was uploaded before a failure. A failed manifest write
         // is logged and the error that stopped the push is the one reported.

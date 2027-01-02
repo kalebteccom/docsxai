@@ -2,8 +2,13 @@
 //
 // It records the sha256 and size of every file this plugin wrote, and the project the folder
 // belongs to when one is set. Before the first upload every file about to change is saved with the
-// hash "", new files included. An empty hash never matches, so a push that stops early is redone by
-// the next one whatever it publishes, and the manifest lists every file the plugin may have created.
+// hash "". An empty hash never matches, so a push that stops early is redone by the next one whatever
+// it publishes.
+//
+// A file the plugin has not written yet also carries `creating`, the hashes of what pushes tried to
+// store at its path. Until an upload is recorded the path is not the plugin's to replace: the next
+// push uploads with `fail` again, and when the path is taken it replaces the file only if its bytes
+// hash to one of `creating`.
 
 import type { PluginLogger } from "@docsxai/engine";
 import { quoted, singleLine } from "./adf-markdown.js";
@@ -18,6 +23,8 @@ export interface ManifestEntry {
   size: number;
   id?: string;
   webUrl?: string;
+  /** Set while no upload of the file has been recorded: hashes of the contents pushes tried to store. */
+  creating?: string[];
 }
 
 interface Manifest {
@@ -46,6 +53,9 @@ export function isSharePointUrl(value: unknown): value is string {
 
 const SHA256_HEX = /^[0-9a-f]{64}$/;
 
+/** Hashes kept in one `creating` list; the oldest go first. */
+const MAX_CREATING = 10;
+
 /** Invalid manifest entries named in the log; the rest are counted in one line. */
 const MAX_MANIFEST_WARNINGS = 20;
 
@@ -60,12 +70,27 @@ function validEntry(value: unknown): ManifestEntry | null {
   }
   if (e["id"] !== undefined && (typeof e["id"] !== "string" || e["id"].length > 256)) return null;
   if (e["webUrl"] !== undefined && !isSharePointUrl(e["webUrl"])) return null;
+  const creating = e["creating"];
+  if (creating !== undefined) {
+    const usable = (h: unknown): h is string => typeof h === "string" && SHA256_HEX.test(h);
+    if (sha256 !== "" || !Array.isArray(creating) || !creating.every(usable)) return null;
+    return { sha256, size: e["size"], creating: creating.slice(-MAX_CREATING) };
+  }
   return {
     sha256,
     size: e["size"],
     ...(e["id"] !== undefined ? { id: e["id"] } : {}),
     ...(e["webUrl"] !== undefined ? { webUrl: e["webUrl"] } : {}),
   };
+}
+
+/**
+ * Stands in for an invalid entry: the file is uploaded again. It stays listed as one the plugin
+ * wrote, unless the entry has a `creating` field, which says that no upload was recorded.
+ */
+function repairedEntry(value: unknown): ManifestEntry {
+  const unrecorded = typeof value === "object" && value !== null && "creating" in value;
+  return { sha256: "", size: 0, ...(unrecorded ? { creating: [] } : {}) };
 }
 
 /** A `project` value: 1 to 100 characters on one line, with no space at either end. */
@@ -101,8 +126,7 @@ async function readManifest(
   let invalid = 0;
   for (const [rel, value] of Object.entries(parsed.files)) {
     const entry = validEntry(value);
-    // The file stays listed as one the plugin wrote, so the upload that repairs it may replace it.
-    files[rel] = entry ?? { sha256: "", size: 0 };
+    files[rel] = entry ?? repairedEntry(value);
     if (entry) continue;
     invalid++;
     if (invalid <= MAX_MANIFEST_WARNINGS) {
@@ -121,8 +145,12 @@ async function readManifest(
 
 /** The manifest of a folder during one push. */
 export class FolderManifest {
-  /** Lower-cased paths listed when the push started; SharePoint names are case insensitive. */
-  private readonly listed: ReadonlySet<string>;
+  // Both are read when the push starts and keyed by lower-cased path, as SharePoint names are case
+  // insensitive.
+  /** Files an earlier push recorded as uploaded. */
+  private readonly written = new Set<string>();
+  /** Hashes earlier pushes tried to store at paths without a recorded upload. */
+  private readonly attempted = new Map<string, string[]>();
   /** Entries `begin` marked, as they were before; undefined for a file that was not listed. */
   private readonly marked = new Map<string, ManifestEntry | undefined>();
   private unsaved = false;
@@ -133,7 +161,11 @@ export class FolderManifest {
     private readonly manifest: Manifest,
     private readonly adopted: boolean,
   ) {
-    this.listed = new Set(Object.keys(manifest.files).map((rel) => rel.toLowerCase()));
+    for (const [rel, { creating }] of Object.entries(manifest.files)) {
+      const key = rel.toLowerCase();
+      if (creating) this.attempted.set(key, [...(this.attempted.get(key) ?? []), ...creating]);
+      else this.written.add(key);
+    }
   }
 
   /** Reads the manifest and refuses a folder that belongs to another project. Writes nothing. */
@@ -159,19 +191,38 @@ export class FolderManifest {
     return this.manifest.files[rel];
   }
 
-  /** True when an earlier push recorded this file, so the plugin may replace it. */
-  wasListed(rel: string): boolean {
-    return this.listed.has(rel.toLowerCase());
+  /** True when an earlier push recorded an upload of this file, so the plugin may replace it. */
+  wasWritten(rel: string): boolean {
+    return this.written.has(rel.toLowerCase());
   }
 
-  /** Marks the files about to be uploaded and saves the manifest once, when that changed it. */
-  async begin(changing: Iterable<string>): Promise<void> {
+  /**
+   * True when the file at a path without a recorded upload holds what an earlier push tried to store
+   * there. Reads the file once, and not at all when no earlier push got as far as marking the path.
+   */
+  async holdsEarlierAttempt(rel: string): Promise<boolean> {
+    const hashes = this.attempted.get(rel.toLowerCase()) ?? [];
+    return hashes.length > 0 && (await this.client.hashIn(`${this.folder}/${rel}`, hashes));
+  }
+
+  /**
+   * Marks the files about to be uploaded, given as path and hash, and saves the manifest once when
+   * that changed it.
+   */
+  async begin(changing: ReadonlyMap<string, string>): Promise<void> {
     const { files } = this.manifest;
-    for (const rel of changing) {
+    for (const [rel, sha256] of changing) {
       const known = files[rel];
-      if (known?.sha256 === "") continue;
+      if (this.wasWritten(rel)) {
+        if (known?.sha256 === "") continue;
+        this.marked.set(rel, known);
+        files[rel] = { size: 0, ...known, sha256: "" };
+        continue;
+      }
+      if (known?.creating?.includes(sha256)) continue;
+      const tried = this.attempted.get(rel.toLowerCase()) ?? [];
       this.marked.set(rel, known);
-      files[rel] = { size: 0, ...known, sha256: "" };
+      files[rel] = { sha256: "", size: 0, creating: [...tried, sha256].slice(-MAX_CREATING) };
     }
     this.unsaved = this.adopted || this.marked.size > 0;
     await this.save();
@@ -183,6 +234,12 @@ export class FolderManifest {
     const before = this.marked.get(rel);
     if (before) this.manifest.files[rel] = before;
     else delete this.manifest.files[rel];
+    this.unsaved = true;
+  }
+
+  /** Drops a path that holds somebody else's file. */
+  forget(rel: string): void {
+    delete this.manifest.files[rel];
     this.unsaved = true;
   }
 

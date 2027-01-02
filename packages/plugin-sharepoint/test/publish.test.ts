@@ -1198,33 +1198,119 @@ describe("sharepoint publisher: interrupted pushes", () => {
     expect(lines.filter((l) => l.includes("is not valid"))).toEqual([]);
   });
 
-  it("lists every new file before the first upload, so the next push can replace them", async () => {
-    const dir = await makeWorkspace();
-    const publisher = createSharePointPublisher(LOOPBACK);
-    const projection = await projectDocPackToAdf({ workspaceDir: dir });
+  type Files = Record<string, { sha256: string; creating?: string[] }>;
+  const listedFiles = () => (JSON.parse(text(MANIFEST_PATH)) as { files: Files }).files;
+  const sha = (data: Uint8Array) => createHash("sha256").update(data).digest("hex");
+
+  /** Pushes `projection` while every request fails from the `n`th PUT on, as when the push is killed. */
+  async function killedAtPut(n: number, dir: string, projection: AdfProjection): Promise<void> {
     let puts = 0;
     server.intercept = (request) => {
       if (request.startsWith("PUT ")) puts++;
-      return puts >= 3 ? { status: 500 } : undefined; // the manifest and one image go through
+      return puts >= n ? { status: 500 } : undefined;
     };
-    await expect(publisher.publish(makeCtx(dir, projection, capture().log))).rejects.toThrow(
-      /HTTP 500/,
-    );
-    const { files } = JSON.parse(text(MANIFEST_PATH)) as {
-      files: Record<string, { sha256: string }>;
-    };
-    expect(Object.entries(files).map(([rel, entry]) => [rel, entry.sha256])).toEqual([
-      ["images/checkout--step-1.png", ""],
-      ["images/login--step-1.png", ""],
-      ["index.md", ""],
-    ]);
-
+    await expect(
+      createSharePointPublisher(LOOPBACK).publish(makeCtx(dir, projection, capture().log)),
+    ).rejects.toThrow(/HTTP 500/);
     server.intercept = null;
-    expect((await publisher.publish(makeCtx(dir, projection, capture().log))).ok).toBe(true);
+    server.conflicts.length = 0;
+  }
+
+  it("marks every new file before the first upload, and a retry takes back the one it created", async () => {
+    const dir = await makeWorkspace();
+    const publisher = createSharePointPublisher(LOOPBACK);
+    const projection = await projectDocPackToAdf({ workspaceDir: dir });
+    await killedAtPut(3, dir, projection); // the manifest and one image go through
+    const files = listedFiles();
+    expect(Object.keys(files)).toEqual([
+      "images/checkout--step-1.png",
+      "images/login--step-1.png",
+      "index.md",
+    ]);
+    for (const entry of Object.values(files)) {
+      expect(entry.sha256).toBe("");
+      expect(entry.creating).toHaveLength(1);
+    }
+    expect(files["images/checkout--step-1.png"]!.creating).toEqual([sha(PNG_A)]);
+
+    server.downloadAuthHeaders.length = 0;
+    const run2 = await publisher.publish(makeCtx(dir, projection, capture().log));
+    expect(run2.pages.map((p) => p.action)).toEqual(["created"]);
+    expect(server.conflicts).toEqual([
+      "fail docsxai/images/checkout--step-1.png",
+      "replace docsxai/images/checkout--step-1.png",
+      "fail docsxai/images/login--step-1.png",
+      "fail docsxai/index.md",
+      `replace ${MANIFEST_PATH}`,
+    ]);
+    // The manifest and the one file in the way were read, without the bearer token.
+    expect(server.downloadAuthHeaders).toEqual(["", ""]);
+    for (const entry of Object.values(listedFiles())) expect(entry.creating).toBeUndefined();
+
     const settled = server.writes;
     const run3 = await publisher.publish(makeCtx(dir, projection, capture().log));
     expect(run3.pages.map((p) => p.action)).toEqual(["unchanged"]);
     expect(server.writes).toBe(settled);
+  });
+
+  it("completes killed pushes with a pack that changed in between, without force", async () => {
+    const dir = await makeWorkspace();
+    const packA = await projectDocPackToAdf({ workspaceDir: dir });
+    await killedAtPut(5, dir, packA); // everything but the closing manifest write
+    const pageA = sha(server.files.get("docsxai/index.md")!.data);
+
+    await fs.writeFile(path.join(dir, "docs", "checkout", "step-1.md"), "Copy of B.\n", "utf8");
+    const packB = await projectDocPackToAdf({ workspaceDir: dir });
+    // Only the manifest and the two refused image uploads' replacements get through: the page is
+    // still the one of pack A, and its marker names both versions.
+    await killedAtPut(6, dir, packB);
+    expect(sha(server.files.get("docsxai/index.md")!.data)).toBe(pageA);
+    expect(listedFiles()["index.md"]!.creating).toHaveLength(2);
+    expect(listedFiles()["index.md"]!.creating![0]).toBe(pageA);
+
+    const run = await createSharePointPublisher(LOOPBACK).publish(
+      makeCtx(dir, packB, capture().log),
+    );
+    expect(run.ok).toBe(true);
+    expect(text("docsxai/index.md")).toContain("Copy of B.");
+    expect(listedFiles()["index.md"]!.sha256).toBe(sha(server.files.get("docsxai/index.md")!.data));
+  });
+
+  it("leaves somebody else's file at a marked path as it is, and stops", async () => {
+    const dir = await makeWorkspace();
+    const projection = await projectDocPackToAdf({ workspaceDir: dir });
+    await killedAtPut(2, dir, projection); // only the manifest goes through
+    expect(listedFiles()["index.md"]!.creating).toHaveLength(1);
+    seed("docsxai/index.md", "team notes");
+    for (let i = 0; i < 2; i++) {
+      await expect(
+        createSharePointPublisher(LOOPBACK).publish(makeCtx(dir, projection, capture().log)),
+      ).rejects.toThrow("docsxai/index.md already exists and is not in the docsxai manifest");
+      expect(text("docsxai/index.md")).toBe("team notes");
+      expect(listedFiles()["index.md"]).toBeUndefined();
+    }
+    expect(server.conflicts).not.toContain("replace docsxai/index.md");
+  });
+
+  it("does not replace a file behind a marker whose hashes are not usable", async () => {
+    const dir = await makeWorkspace();
+    const projection = await projectDocPackToAdf({ workspaceDir: dir });
+    const files = { "index.md": { sha256: "", size: 0, creating: ["nope"] } };
+    seed(MANIFEST_PATH, JSON.stringify({ schema: "docsxai/sharepoint-manifest@1", files }));
+    seed("docsxai/index.md", "team notes");
+    await expect(
+      createSharePointPublisher(LOOPBACK).publish(makeCtx(dir, projection, capture().log)),
+    ).rejects.toThrow("docsxai/index.md already exists");
+    expect(text("docsxai/index.md")).toBe("team notes");
+  });
+
+  it("hashIn compares a file's bytes, and a missing or larger file is no match", async () => {
+    seed("docsxai/a.txt", "hello");
+    const hello = [sha(Buffer.from("other")), sha(Buffer.from("hello"))];
+    expect(await clientFor().hashIn("docsxai/a.txt", hello)).toBe(true);
+    expect(await clientFor().hashIn("docsxai/a.txt", hello.slice(0, 1))).toBe(false);
+    expect(await clientFor().hashIn("docsxai/a.txt", hello, 4)).toBe(false);
+    expect(await clientFor().hashIn("docsxai/none.txt", hello)).toBe(false);
   });
 
   it("does not list files the push never got to", async () => {

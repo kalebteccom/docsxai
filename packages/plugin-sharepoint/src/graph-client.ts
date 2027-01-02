@@ -1,13 +1,15 @@
 // Microsoft Graph transport for one SharePoint document library, `fetch` only.
 //
-// Two operations are enough for the publisher: read a file's content by path and upload a
-// file by path (simple upload, `PUT .../root:/<path>:/content`). The bearer token goes in the
+// Three operations are enough for the publisher: read a file's content by path, compare its hash,
+// and upload a file by path (simple upload, `PUT .../root:/<path>:/content`). The bearer token goes in the
 // Authorization header of requests to the Graph host and nowhere else; every error message
 // passes through the `mask` callback before it leaves this module.
 //
 // Graph answers `GET .../content` with a redirect to a pre-authenticated download URL on a
 // SharePoint host. A read follows exactly that one hop, without the Authorization header, and
 // only to https on a SharePoint domain. A write never follows a redirect.
+
+import { createHash } from "node:crypto";
 
 export const DEFAULT_GRAPH_URL = "https://graph.microsoft.com/v1.0";
 
@@ -21,6 +23,8 @@ export const GRAPH_HOSTS: readonly string[] = [
 
 /** Largest remote manifest read. */
 export const MAX_MANIFEST_BYTES = 8 * 1024 * 1024;
+/** Largest remote file hashed, the cap on a screenshot. A bigger file is one the plugin did not store. */
+export const MAX_COMPARE_BYTES = 64 * 1024 * 1024;
 /** Largest JSON response read from an upload. */
 export const MAX_JSON_BYTES = 1024 * 1024;
 /** Largest error body read; only the first 500 characters reach a message. */
@@ -352,11 +356,10 @@ export class GraphClient {
   }
 
   /**
-   * File content as text (at most 8 MiB), or null when the item does not exist. A redirect to a
+   * The answer to a read of a file's content, or null when the item does not exist. A redirect to a
    * SharePoint download URL is followed once, without the bearer token.
    */
-  async readText(itemPath: string): Promise<string | null> {
-    const timeoutMs = this.apiTimeoutMs;
+  private async open(itemPath: string, timeoutMs: number): Promise<Response | null> {
     const sent = await this.send("GET", itemPath, timeoutMs);
     let res = sent.res;
     let followed = false;
@@ -370,7 +373,43 @@ export class GraphClient {
       return null;
     }
     if (!res.ok) return this.fail("GET", itemPath, res);
-    return this.read(`GET ${itemPath}`, res, MAX_MANIFEST_BYTES);
+    return res;
+  }
+
+  /** File content as text (at most 8 MiB), or null when the item does not exist. */
+  async readText(itemPath: string): Promise<string | null> {
+    const res = await this.open(itemPath, this.apiTimeoutMs);
+    return res && this.read(`GET ${itemPath}`, res, MAX_MANIFEST_BYTES);
+  }
+
+  /**
+   * True when the sha256 of a file's content is one of `hashes`. The content is hashed as it
+   * arrives; a missing file and one over `maxBytes` are no match.
+   */
+  async hashIn(
+    itemPath: string,
+    hashes: readonly string[],
+    maxBytes = MAX_COMPARE_BYTES,
+  ): Promise<boolean> {
+    const timeoutMs = this.uploadTimeoutMs;
+    const res = await this.open(itemPath, timeoutMs);
+    if (!res) return false;
+    const hash = createHash("sha256");
+    const reader = res.body?.getReader();
+    let total = 0;
+    try {
+      for (let part = await reader?.read(); part && !part.done; part = await reader?.read()) {
+        total += part.value.byteLength;
+        if (total > maxBytes) {
+          await reader?.cancel();
+          return false;
+        }
+        hash.update(part.value);
+      }
+    } catch (e) {
+      throw this.failure(`GET ${itemPath}`, e, timeoutMs);
+    }
+    return hashes.includes(hash.digest("hex"));
   }
 
   async upload(
