@@ -15,7 +15,7 @@ All notable changes to this project. Format loosely follows [Keep a Changelog](h
 - **The GitHub Action checks its inputs.** `version` takes an exact version or a dist-tag, no range. An empty `workspace` or `version`, an absolute or `..` `baseline`, a `fail-on` other than `warn` or `fail`, or a value that starts with `-` fails the step with exit code 2. The pull request comment is skipped when there is no drift report.
 - **Viewer and emitted-site text.** The index page's shortcut list names flows (`Next flow`, `First flow`) and moving between flow cards is announced to screen readers. Messages about skipped steps and annotations say what to fix. English and Spanish both changed.
 - **Publishers keep one pack per target when you name it.** `notion:push`, `gitbook:push`, `guru:push` and `sharepoint:push` take `project`, a name stored with the published pages. A push for another project, or for none, is refused before it writes.
-- **`sharepoint:push` replaces only files it wrote.** It stops and names a file it does not know. `force` replaces it.
+- **`sharepoint:push` replaces only files it wrote.** It stops and names a file it does not know. `force` replaces it. A push that was killed is completed by the next one without `force`, unless the file changed in between.
 - **Sign in to the backend again after upgrading.** A `login --oauth` token is tied to the backend that issued it. Run `docsxai login --oauth` once more.
 - **`http-basic`, `pat-header` and `mtls` roles sign in on `run`, `inspect` and MCP `run_flows`**, for the app's origin. `capture-auth` checks their setup and caches nothing.
 - **Webhook runs use the newest finalized revision** and record a failed run when there is none. Pull request deliveries start a run only when opened, reopened, updated or marked ready for review, and ref deletions are ignored.
@@ -30,9 +30,9 @@ All notable changes to this project. Format loosely follows [Keep a Changelog](h
 - **A push that stops midway is completed by the next one.** Confluence, Guru and SharePoint pages are written again whichever version of the pack comes next, and Guru does not create its cards twice after a failed first push.
 - **`notion:push` uploads images before it changes a page**, keeps blocks that hold a nested page or database, retries a 529, and refuses two screenshots that reduce to one file name.
 - **`gitbook:push` publishes pages with more than 20 screenshots** and picks a free slug when another page has the one it wants. `guru:push` refuses section and screenshot names over 200 characters.
-- **A redaction selector masks every visible element it matches.**
+- **A redaction selector masks every visible element it matches.** A redaction that cannot be measured, such as a selector that does not parse, fails the step and no screenshot is written.
 - **`pull` takes the newest finalized revision** and lists local flows the revision does not have.
-- **`run --stop-after` keeps the annotations of later steps.**
+- **`run --stop-after` keeps the annotations of later steps.** A partial run drops the old annotations of every step in its range, skipped optional steps included.
 - **`push` saves the backend workspace id as soon as it is created**, so a retry uses the same one.
 - **`cache.store: backend` is used by `capture-auth`, `inspect` and MCP `run_flows`.**
 - **The `jwt-injection` token request has the limits of the other sign-in requests.** Backend errors leave out a user name, password or query in the backend URL.
