@@ -11,7 +11,12 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { engineRenderArgv, engineRunArgv, RENDER_OUT_DIR } from "../../backend/src/engine-argv.js";
+import {
+  engineExportAdfArgv,
+  engineRenderArgv,
+  engineRunArgv,
+  RENDER_OUT_DIR,
+} from "../../backend/src/engine-argv.js";
 import { parseFlags } from "../../engine/src/cli-shared.js";
 
 const exec = promisify(execFile);
@@ -52,6 +57,16 @@ describe("backend engine argv through the engine's flag parser", () => {
     const { positionals, flags } = parseFlags(rest);
     expect(positionals[0]).toBe(WORKSPACE);
     expect(flags.size).toBe(0);
+  });
+
+  it("export adf: the target, then the workspace, and a mode only when asked", () => {
+    const [command, ...rest] = engineExportAdfArgv(WORKSPACE);
+    expect(command).toBe("export");
+    expect(parseFlags(rest)).toMatchObject({ positionals: ["adf", WORKSPACE] });
+    expect(parseFlags(rest).flags.size).toBe(0);
+    const tree = parseFlags(engineExportAdfArgv(WORKSPACE, "page-tree").slice(1));
+    expect(tree.positionals).toEqual(["adf", WORKSPACE]);
+    expect(tree.flags.get("mode")).toBe("page-tree");
   });
 
   it("the old `--workspace <dir>` form leaves the engine without a positional", () => {

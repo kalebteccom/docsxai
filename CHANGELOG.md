@@ -14,9 +14,28 @@ All notable changes to this project. Format loosely follows [Keep a Changelog](h
 - **Publisher packages declare `exports`.** The five publisher plugins export their entry point and `package.json`; deep imports into `dist/` no longer resolve.
 - **The GitHub Action checks its inputs.** `version` takes an exact version or a dist-tag, no range. An empty `workspace` or `version`, an absolute or `..` `baseline`, a `fail-on` other than `warn` or `fail`, or a value that starts with `-` fails the step with exit code 2. The pull request comment is skipped when there is no drift report.
 - **Viewer and emitted-site text.** The index page's shortcut list names flows (`Next flow`, `First flow`) and moving between flow cards is announced to screen readers. Messages about skipped steps and annotations say what to fix. English and Spanish both changed.
+- **Publishers keep one pack per target when you name it.** `notion:push`, `gitbook:push`, `guru:push` and `sharepoint:push` take `project`, a name stored with the published pages. A push for another project, or for none, is refused before it writes.
+- **`sharepoint:push` replaces only files it wrote.** It stops and names a file it does not know. `force` replaces it.
+- **Sign in to the backend again after upgrading.** A `login --oauth` token is tied to the backend that issued it. Run `docsxai login --oauth` once more.
+- **`http-basic`, `pat-header` and `mtls` roles sign in on `run`, `inspect` and MCP `run_flows`**, for the app's origin. `capture-auth` checks their setup and caches nothing.
+- **Webhook runs use the newest finalized revision** and record a failed run when there is none. Pull request deliveries start a run only when opened, reopened, updated or marked ready for review, and ref deletions are ignored.
+- **A backend without a token answers only requests addressed to localhost.** Set `DOCSX_TOKEN` to reach it by another name. It stops at start when `DOCSX_TOKEN` is set but empty.
+- **`baseline --out` replaces `flows/` and `docs/` only when they come from a baseline**, and refuses a directory that overlaps the workspace. Baselines now hold `.docsxai-baseline.json`; commit it with them.
+- **`add-flow` leaves a different flow file with that name alone** unless you pass `--force`. `init --force --auth none` stops when the directory has an `auth/strategy.yaml`.
+- **The request guard checks every connection of a browser docsxai launches**, redirects included. With `--cdp` it checks the first address of each request.
 
 ### Fixed
 
+- **Webhook `wiki-push` exports the pages and publishes them**, as one page or one per flow. It publishes nothing when the run fails, and the run summary lists the page ids for `page_map`. `viewer-refresh` reports the full hash of the stored landing page.
+- **A push that stops midway is completed by the next one.** Confluence, Guru and SharePoint pages are written again whichever version of the pack comes next, and Guru does not create its cards twice after a failed first push.
+- **`notion:push` uploads images before it changes a page**, keeps blocks that hold a nested page or database, retries a 529, and refuses two screenshots that reduce to one file name.
+- **`gitbook:push` publishes pages with more than 20 screenshots** and picks a free slug when another page has the one it wants. `guru:push` refuses section and screenshot names over 200 characters.
+- **A redaction selector masks every visible element it matches.**
+- **`pull` takes the newest finalized revision** and lists local flows the revision does not have.
+- **`run --stop-after` keeps the annotations of later steps.**
+- **`push` saves the backend workspace id as soon as it is created**, so a retry uses the same one.
+- **`cache.store: backend` is used by `capture-auth`, `inspect` and MCP `run_flows`.**
+- **The `jwt-injection` token request has the limits of the other sign-in requests.** Backend errors leave out a user name, password or query in the backend URL, and a symlink to a missing file outside the workspace is refused.
 - **`zip` keeps a directory that is also reached through a link.** A directory inside the workspace is archived under every path that reaches it, and only a link back to a directory being walked is skipped. Links into `.auth/`, `halts/` and, without `--include-viewer`, `.viewer/` stay out of the archive.
 - **Confluence, Guru and SharePoint publishers retry a 429**, up to five times, waiting as long as `Retry-After` says with a cap of 30 seconds.
 - **`notion:push` clears pages whose first page of blocks holds only child pages.** Guru search stops with an error past its page limit instead of returning a partial list.

@@ -285,6 +285,13 @@ export async function initWorkspace(opts: InitWorkspaceOptions): Promise<InitWor
   const ttl = opts.ttl ?? "1h";
   const trigger = opts.captureTrigger ?? "console";
   const auth = opts.auth ?? "manual-capture";
+  // `none` writes no descriptor, so one that is already here would go on signing in to the new app URL.
+  const descriptorPath = resolveWorkspacePath(dir, "auth", "strategy.yaml");
+  if (auth === "none" && (await fs.lstat(descriptorPath).catch(() => null))) {
+    throw new Error(
+      `init: ${dir} has auth/strategy.yaml; remove it, or pick manual-capture to replace it`,
+    );
+  }
 
   const created: string[] = [];
   for (const sub of ["flows", "docs", "auth", ".auth", ".viewer"]) {

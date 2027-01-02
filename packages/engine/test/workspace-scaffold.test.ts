@@ -108,6 +108,16 @@ describe("the README's config line", () => {
 });
 
 describe("init over a workspace that has files of the user's", () => {
+  it("refuses auth none over an auth descriptor and leaves the workspace as it was", async () => {
+    const dir = path.join(tmp, "ws");
+    await initWorkspace({ dir, appUrl: "https://one.example.com" });
+    const config = await fs.readFile(path.join(dir, ".docsxai.json"), "utf8");
+    await expect(
+      initWorkspace({ dir, force: true, auth: "none", appUrl: "https://two.example.com" }),
+    ).rejects.toThrow(/has auth\/strategy\.yaml/);
+    expect(await fs.readFile(path.join(dir, ".docsxai.json"), "utf8")).toBe(config);
+  });
+
   it("leaves other flows alone, restores the sample and rewrites the README", async () => {
     const dir = path.join(tmp, "ws");
     await initWorkspace({ dir, appUrl: "https://one.example.com" });
