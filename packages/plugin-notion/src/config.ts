@@ -69,10 +69,10 @@ export function parseConfig(
     parent: page ? { type: "page_id", id: page } : { type: "database_id", id: database! },
     title_property: property,
     base_url: assertNotionBaseUrl(optionalString(raw, "base_url") ?? DEFAULT_NOTION_URL, options),
+    ...(project !== undefined ? { project } : {}),
     ...(prefix ? { title_prefix: prefix } : {}),
     ...(Object.hasOwn(raw, "force") && raw["force"] === true ? { force: true } : {}),
     ...(manifestId ? { manifest_page_id: manifestId } : {}),
-    ...(project !== undefined ? { project } : {}),
   };
 }
 
