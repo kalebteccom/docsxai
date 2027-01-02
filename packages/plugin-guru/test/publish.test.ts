@@ -586,7 +586,7 @@ describe("guru publisher: timeouts", () => {
     projection.documents.unshift({
       section: "intro",
       title: "Intro",
-      adf: { version: 1, type: "doc", content: [] },
+      adf: { version: 1, type: "doc", content: [para(txt("Intro"))] },
       attachments: [],
     });
     let creates = 0;
