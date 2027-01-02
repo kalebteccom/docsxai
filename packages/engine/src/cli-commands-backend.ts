@@ -26,7 +26,7 @@ import {
   RevisionNotFinalizedError,
 } from "./revision-download.js";
 import { pluginsCli } from "./plugins-cli.js";
-import { loadWorkspaceConfig, resolveWorkspacePath } from "./workspace.js";
+import { loadWorkspaceConfig } from "./workspace.js";
 import { bareValueFlagExit, isHttpUrl, workspaceDirProblem } from "./cli-shared.js";
 import { parseCommandFlags } from "./cli-flags.js";
 import { configProblem, explainBackendFailure } from "./cli-backend-errors.js";
@@ -223,7 +223,10 @@ const MAX_NAMES_SHOWN = 10;
 /** The warning for local flows that the pulled revision does not have, or `undefined` for none. */
 function localOnlyWarning(names: string[]): string | undefined {
   if (names.length === 0) return undefined;
-  const shown = names.slice(0, MAX_NAMES_SHOWN).map(sanitizeForTerminal).join(", ");
+  const shown = names
+    .slice(0, MAX_NAMES_SHOWN)
+    .map((name) => sanitizeForTerminal(name))
+    .join(", ");
   const more = names.length > MAX_NAMES_SHOWN ? `, and ${names.length - MAX_NAMES_SHOWN} more` : "";
   return withNext(
     `warning: ${names.length} local flow${names.length === 1 ? " is" : "s are"} not in this revision and stayed in flows/: ${shown}${more}`,
