@@ -15,7 +15,7 @@ import { PlaywrightInstrumentedBrowser } from "./playwright-instrumented-browser
 import { loadWorkspaceConfig, resolveWorkspacePath } from "./workspace.js";
 import { bareValueFlagExit } from "./cli-shared.js";
 import { parseCommandFlags } from "./cli-flags.js";
-import { shellQuote, usageError, withNext } from "./cli-messages.js";
+import { redactUrlsIn, shellQuote, usageError, withNext } from "./cli-messages.js";
 import { explainAuthFailure, warnUnusableConfig } from "./cli-backend-errors.js";
 import { connectionAuth, isConnectionStrategy } from "./run-auth.js";
 
@@ -152,13 +152,12 @@ export async function cmdCaptureAuth(args: string[]): Promise<number> {
       process.stdout.write(`    ${c.name}  @${c.domain}  expires ${exp}\n`);
     }
 
-    const { expiresAt, source } = await cache.save(
-      role,
-      result,
-      roleAuth,
-      Date.now(),
-      authCookie ? { authCookie } : {},
-    );
+    const { expiresAt, source } = await cache
+      .save(role, result, roleAuth, Date.now(), authCookie ? { authCookie } : {})
+      .catch((e: unknown) => {
+        // Explained here: a network error from the strategy itself is not about the backend.
+        throw new Error(explainAuthFailure(e, wsCfg?.backend_url, projectDir));
+      });
     const where =
       roleAuth.cache.store === "backend"
         ? "the backend (encrypted on this machine)"
@@ -177,7 +176,7 @@ export async function cmdCaptureAuth(args: string[]): Promise<number> {
   } catch (e) {
     const problem = describeBrowserLaunch((e as Error).message, cdp);
     process.stderr.write(
-      `capture-auth: ${problem.next ? withNext(problem.reason, problem.next) : explainAuthFailure(e, wsCfg?.backend_url, projectDir)}\n`,
+      `capture-auth: ${problem.next ? withNext(problem.reason, problem.next) : redactUrlsIn((e as Error).message)}\n`,
     );
     return 1;
   }

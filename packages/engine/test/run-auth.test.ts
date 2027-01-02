@@ -238,6 +238,20 @@ describe("a session cached on the backend", () => {
     expect(err).toContain(`next: docsxai capture-auth ${ws}`);
   });
 
+  it("capture-auth explains a backend that refuses the session, and only that one", async () => {
+    vi.stubEnv("DOCSX_TOKEN", "another-token");
+    expect(await main(["capture-auth", ws])).toBe(1);
+    expect(err).toContain("rejected the token");
+    err = "";
+    await writeRole({
+      ...ROLE,
+      creds_env: { client_id: "APP_USER", client_secret: "APP_SECRET" },
+      options: { ...ROLE.options, token_env: undefined, token_url: "http://127.0.0.1:1/token" },
+    });
+    expect(await main(["capture-auth", ws])).toBe(1);
+    expect(err).toBe("capture-auth: fetch failed\n");
+  });
+
   it("capture-auth and run stop before a browser when no key is set", async () => {
     vi.stubEnv("DOCSX_CACHE_KEY", "");
     for (const cmd of ["capture-auth", "run"]) {
