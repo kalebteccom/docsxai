@@ -37,7 +37,7 @@ steps:
 
   # The documented Chromium fetch, the allowed exception to --ignore-scripts, into a host folder shared by every branch, so only the first run of a Playwright version downloads it.
   # PLAYWRIGHT_SKIP_BROWSER_GC: an install must not delete the browser another branch's Playwright version is using.
-  # The suites skip without a Chromium binary, so the second command fails the step when the binary they look for is missing.
+  # The suites skip when Chromium or a built file is missing, so the last command fails the step on any skipped test and when egress-proxy.test.ts did not run.
   # The two timeouts are the time budget: 5 minutes to fetch, 15 to test.
   - name: browser-tests
     image: remotxai-ci:latest
@@ -49,5 +49,16 @@ steps:
       PLAYWRIGHT_SKIP_BROWSER_GC: "1"
     commands:
       - timeout 300 pnpm -C packages/engine exec playwright-core install chromium
-      - cd packages/engine && node --input-type=module -e 'import { accessSync } from "node:fs"; import { chromium } from "playwright-core"; accessSync(chromium.executablePath()); console.log(chromium.executablePath())'
-      - timeout 900 pnpm exec vitest run test/egress-proxy.test.ts test/keystone --reporter=verbose --testTimeout=120000
+      - cd packages/engine
+      - timeout 900 pnpm exec vitest run test/egress-proxy.test.ts test/keystone --reporter=verbose --reporter=json --outputFile.json=/tmp/browser-tests.json --testTimeout=120000
+      - |
+        node --input-type=module -e '
+          import { readFileSync } from "node:fs";
+          const files = JSON.parse(readFileSync("/tmp/browser-tests.json", "utf8")).testResults;
+          const tests = files.flatMap((f) => f.assertionResults);
+          const notRun = tests.filter((t) => t.status !== "passed").map((t) => t.fullName);
+          const guard = files.some((f) => f.name.endsWith("/test/egress-proxy.test.ts"));
+          console.log(tests.length + " tests, " + notRun.length + " not run, request guard file " + (guard ? "ran" : "missing"));
+          for (const name of notRun) console.log("not run: " + name);
+          if (!guard || tests.length === 0 || notRun.length > 0) process.exit(1);
+        '
