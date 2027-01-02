@@ -267,7 +267,8 @@ before Playwright's own text.
   state (left over from a paused previous run, say) and iterate on a new
   tail step in seconds without re-walking the whole `extends` chain. New
   annotations MERGE into the existing `annotations.json` by step id, in flow
-  order; the other steps' annotations and screenshots are preserved, also with
+  order. An optional step inside the range that was skipped keeps no old annotation, as in
+  a full run; the other steps' annotations and screenshots are preserved, also with
   `--stop-after`. `browser_build` is left out of the file when the kept steps were
   captured with another browser build.
 - `--variant <id>` runs one variant of a flow with a [matrix](/reference/flow-file/#matrix),

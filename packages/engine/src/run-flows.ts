@@ -144,8 +144,10 @@ export async function runFlowsInSessions(opts: RunFlowsOptions): Promise<RunFlow
       // story for screenshots (they live as separate PNGs and are simply not re-captured).
       const partial = !!startFrom || !!stopAfter;
       const toWrite = partial
-        ? await mergePartialRun(annotationsPath, result, flow.steps, (m) =>
-            say(`${tag(name)}warning: ${m}\n`),
+        ? await mergePartialRun(
+            annotationsPath,
+            { annotations: result.annotations, flowSteps: flow.steps, startFrom, stopAfter },
+            (m) => say(`${tag(name)}warning: ${m}\n`),
           )
         : result.annotations;
       await writeFileAtomic(annotationsPath, JSON.stringify(toWrite, null, 2) + "\n", "utf8");

@@ -227,7 +227,16 @@ export const runFlowsTool = defineTool({
         const warnings: string[] = [];
         const toWrite =
           args.startFrom || args.stopAfter
-            ? await mergePartialRun(annotationsPath, result, flow.steps, (m) => warnings.push(m))
+            ? await mergePartialRun(
+                annotationsPath,
+                {
+                  annotations: result.annotations,
+                  flowSteps: flow.steps,
+                  startFrom: args.startFrom,
+                  stopAfter: args.stopAfter,
+                },
+                (m) => warnings.push(m),
+              )
             : result.annotations;
         await writeFileAtomic(annotationsPath, JSON.stringify(toWrite, null, 2) + "\n", "utf8");
         return {

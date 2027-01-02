@@ -23,7 +23,12 @@ const pack = (build: string | undefined, ...steps: string[]): AnnotationsFile =>
   ...(build ? { browser_build: build } : {}),
   annotations: steps.map((step) => ({ step, selector: `#${step}`, copy: step })),
 });
-const ids = (...steps: string[]) => steps.map((id) => ({ id }));
+/** A run that recorded `annotations` over `range` of the flow made of `steps`. */
+const runOf = (
+  annotations: AnnotationsFile,
+  steps: string[],
+  range: { startFrom?: string; stopAfter?: string },
+) => ({ annotations, flowSteps: steps.map((id) => ({ id })), ...range });
 const noWarning = (m: string) => {
   throw new Error(`unexpected warning: ${m}`);
 };
@@ -31,30 +36,30 @@ const noWarning = (m: string) => {
 describe("mergePartialRun", () => {
   it("keeps browser_build when every record comes from the same build", async () => {
     await fs.writeFile(file, JSON.stringify(pack("Chromium 1", "a", "b")));
-    const run = { steps: ids("b"), annotations: pack("Chromium 1", "b") };
-    const merged = await mergePartialRun(file, run, ids("a", "b"), noWarning);
+    const run = runOf(pack("Chromium 1", "b"), ["a", "b"], { startFrom: "b" });
+    const merged = await mergePartialRun(file, run, noWarning);
     expect(merged.browser_build).toBe("Chromium 1");
     expect(merged.annotations.map((a) => a.step)).toEqual(["a", "b"]);
   });
 
   it("leaves browser_build out when the kept steps came from another build", async () => {
     await fs.writeFile(file, JSON.stringify(pack("Chromium 1", "a", "b")));
-    const run = { steps: ids("b"), annotations: pack("Chromium 2", "b") };
-    const merged = await mergePartialRun(file, run, ids("a", "b"), noWarning);
+    const run = runOf(pack("Chromium 2", "b"), ["a", "b"], { startFrom: "b" });
+    const merged = await mergePartialRun(file, run, noWarning);
     expect(merged).not.toHaveProperty("browser_build");
   });
 
   it("keeps the run's browser_build when no old record is left", async () => {
     await fs.writeFile(file, JSON.stringify(pack("Chromium 1", "b")));
-    const run = { steps: ids("b"), annotations: pack("Chromium 2", "b") };
-    const merged = await mergePartialRun(file, run, ids("b"), noWarning);
+    const run = runOf(pack("Chromium 2", "b"), ["b"], { startFrom: "b" });
+    const merged = await mergePartialRun(file, run, noWarning);
     expect(merged.browser_build).toBe("Chromium 2");
   });
 
-  it("drops the old record of a step that ran and wrote none", async () => {
+  it("drops the old record of a step in the range that wrote none", async () => {
     await fs.writeFile(file, JSON.stringify(pack(undefined, "a", "b", "c")));
-    const run = { steps: ids("a", "b"), annotations: pack(undefined, "b") };
-    const merged = await mergePartialRun(file, run, ids("a", "b", "c"), noWarning);
+    const run = runOf(pack(undefined, "b"), ["a", "b", "c"], { stopAfter: "b" });
+    const merged = await mergePartialRun(file, run, noWarning);
     expect(merged.annotations.map((a) => a.step)).toEqual(["b", "c"]);
   });
 
@@ -62,8 +67,21 @@ describe("mergePartialRun", () => {
     await fs.writeFile(file, JSON.stringify(pack(undefined, "a", "b", "c")));
     const fresh = pack(undefined, "b", "b");
     fresh.annotations.forEach((a, i) => (a.copy = `b${i + 1}`));
-    const run = { steps: ids("b"), annotations: fresh };
-    const merged = await mergePartialRun(file, run, ids("a", "b", "c"), noWarning);
+    const run = runOf(fresh, ["a", "b", "c"], { startFrom: "b", stopAfter: "b" });
+    const merged = await mergePartialRun(file, run, noWarning);
     expect(merged.annotations.map((a) => a.copy)).toEqual(["a", "b1", "b2", "c"]);
+  });
+
+  it.each<[{ startFrom?: string; stopAfter?: string }, string[]]>([
+    [{ startFrom: "b" }, ["a"]],
+    [{ stopAfter: "c" }, ["d"]],
+    [{ startFrom: "b", stopAfter: "c" }, ["a", "d"]],
+    // The run passes `stopAfter` before it starts, so it goes on to the last step.
+    [{ startFrom: "c", stopAfter: "a" }, ["a", "b"]],
+  ])("keeps old records only outside %j", async (range, want) => {
+    await fs.writeFile(file, JSON.stringify(pack(undefined, "a", "b", "c", "d")));
+    const run = runOf(pack(undefined), ["a", "b", "c", "d"], range);
+    const merged = await mergePartialRun(file, run, noWarning);
+    expect(merged.annotations.map((a) => a.step)).toEqual(want);
   });
 });

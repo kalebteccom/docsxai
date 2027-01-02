@@ -40,8 +40,13 @@ const exists = (p: string): Promise<boolean> =>
 
 const list = (dir: string): Promise<Dirent[]> => fs.readdir(dir, { withFileTypes: true });
 
-/** What `baseline` copies for one flow: step prose, `annotations.json` (always there) and PNGs. */
-async function isFlowSnapshot(dir: string): Promise<boolean> {
+/**
+ * Whether `dir` holds only what `baseline` copies from a directory of `docs/`: step prose,
+ * `annotations.json` and PNGs in `screenshots/`. Any of them can be missing, and a project's own docs
+ * can look like the prose, so it takes `annotations.json` or a flow file of the same name in the
+ * snapshot (`hasFlowFile`) to count. Variant directories are never copied.
+ */
+async function isFlowSnapshot(dir: string, hasFlowFile: boolean): Promise<boolean> {
   const entries = await list(dir);
   for (const e of entries) {
     if (e.isFile() && (e.name === "annotations.json" || e.name.endsWith(".md"))) continue;
@@ -49,7 +54,7 @@ async function isFlowSnapshot(dir: string): Promise<boolean> {
     const shots = await list(path.join(dir, e.name));
     if (!shots.every((s) => s.isFile() && s.name.endsWith(".png"))) return false;
   }
-  return entries.some((e) => e.name === "annotations.json");
+  return hasFlowFile || entries.some((e) => e.name === "annotations.json");
 }
 
 /** Whether `part` of `outDir` is absent or holds only what a baseline writes there. */
@@ -63,7 +68,10 @@ async function isBaselinePart(outDir: string, part: "flows" | "docs"): Promise<b
       part === "flows"
         ? e.isFile() && e.name.endsWith(".flow.yaml")
         : e.isDirectory()
-          ? await isFlowSnapshot(path.join(dir, e.name))
+          ? await isFlowSnapshot(
+              path.join(dir, e.name),
+              await exists(path.join(outDir, "flows", `${e.name}.flow.yaml`)),
+            )
           : e.isFile() && e.name === "locators.yaml";
     if (!expected) return false;
   }

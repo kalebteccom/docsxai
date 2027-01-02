@@ -156,7 +156,7 @@ matrix: # optional: expands this ONE flow into a variant per combination (at mos
   color_schemes: [light, dark]
   viewports: [{ name: desktop-1280, width: 1280, height: 800 }, mobile] # a preset name, or { width, height } with an optional lowercase `name` (default `<width>x<height>`)
 redactions: # optional: masked on EVERY screenshot this flow produces, halt shots included. With `extends`, parent's + this flow's concatenate.
-  - { selector: $api_key_field } # the bounding box of every visible match at capture time; a selector with no visible match is skipped with a stderr warning (vacuously redacted, never a halt)
+  - { selector: $api_key_field } # the bounding box of every visible match at capture time; a selector with no visible match is skipped with a stderr warning (vacuously redacted, never a halt); one that cannot be measured (it does not parse, say) fails the step and no screenshot is written
   - { region: { x: 10, y: 80, width: 220, height: 40 }, style: pixelate } # fixed CSS-px rect. style: box (default, solid #000) | pixelate (16-px mosaic)
 prerequisites: [{ logged_in_as: editor }] # optional
 locators: { play_button: "#play", recap_panel: "#recap" } # one canonical selector per name; no fallbacks

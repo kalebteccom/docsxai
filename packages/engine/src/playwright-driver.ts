@@ -12,12 +12,14 @@ import { existsSync, promises as fs } from "node:fs";
 import * as path from "node:path";
 import {
   chromium,
+  errors,
   type Browser,
   type BrowserContext,
   type BrowserContextOptions,
   type Page,
 } from "playwright-core";
 import { type BoundingBox, type EnvironmentSpec } from "./doc-pack.js";
+import { RedactionError } from "./flow-halt.js";
 import { attachSkipNotice, environmentContextOptions } from "./environment-spec.js";
 
 export { environmentContextOptions };
@@ -423,16 +425,18 @@ export class PlaywrightDriver implements BrowserDriver {
   /**
    * Visible rect of every element `selector` matches, in the screenshot's device-pixel space. Waits
    * up to `timeoutMs` for the first visible match, then measures all of them in one round trip.
-   * Hidden matches are left out. Empty when nothing visible turns up in time.
+   * Hidden matches are left out. Empty when nothing visible turns up in time; any other problem (a
+   * selector that does not parse, a page that cannot be measured) throws.
    */
   private async visibleBoxes(selector: string, timeoutMs: number): Promise<BoundingBox[]> {
     const visible = this.page.locator(selector).filter({ visible: true });
     try {
       await visible.first().waitFor({ state: "visible", timeout: timeoutMs });
-      return await visible.evaluateAll(visibleRects);
-    } catch {
-      return [];
+    } catch (e) {
+      if (e instanceof errors.TimeoutError) return [];
+      throw e;
     }
+    return visible.evaluateAll(visibleRects);
   }
 
   /**
@@ -440,13 +444,17 @@ export class PlaywrightDriver implements BrowserDriver {
    * the box of every visible match ({@link visibleBoxes}), fixed regions scaled by the page's
    * devicePixelRatio. A selector with no visible match is skipped with a warning, an absent element
    * is vacuously redacted; halting would punish flows for UI that legitimately isn't there.
+   * Throws {@link RedactionError} when a redaction cannot be measured.
    */
   private async resolveRedactionBoxes(redactions: ResolvedRedaction[]): Promise<RedactionBox[]> {
     const boxes: RedactionBox[] = [];
     let dpr: number | undefined;
     for (const r of redactions) {
       if ("selector" in r) {
-        const found = await this.visibleBoxes(r.selector, 1000);
+        const found = await this.visibleBoxes(r.selector, 1000).catch((e: Error) => {
+          const reason = e.message.split("\n")[0];
+          throw new RedactionError(`cannot measure redaction selector ${r.selector}: ${reason}`, e);
+        });
         if (found.length === 0) {
           process.stderr.write(
             `screenshot: redaction selector ${r.selector} has no visible box, so it was skipped\n`,

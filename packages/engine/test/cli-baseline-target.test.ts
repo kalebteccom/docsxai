@@ -105,6 +105,29 @@ describe("baseline --out over an existing directory", () => {
     await fs.access(path.join(out, MARKER));
   });
 
+  it.each([
+    ["prose", "docs/old/open.md"],
+    ["screenshots", "docs/old/screenshots/open.png"],
+  ])("accepts a flow with only %s when its flow file is in the snapshot", async (_label, rel) => {
+    const out = path.join(tmp, "older");
+    await put(out, "flows/old.flow.yaml");
+    await put(out, rel);
+    expect(await baseline(out)).toBe(0);
+    await expect(read(out, rel)).rejects.toThrow();
+  });
+
+  it("refuses prose next to a flow file of another name, or with other files beside it", async () => {
+    const out = path.join(tmp, "older");
+    await put(out, "flows/old.flow.yaml");
+    await put(out, "docs/guides/intro.md", "mine");
+    expect(await baseline(out)).toBe(1);
+    expect(await read(out, "docs/guides/intro.md")).toBe("mine");
+    await fs.rename(path.join(out, "docs", "guides"), path.join(out, "docs", "old"));
+    await put(out, "docs/old/logo.svg");
+    expect(await baseline(out)).toBe(1);
+    expect(await read(out, "docs/old/intro.md")).toBe("mine");
+  });
+
   it("writes next to unrelated files in a directory without flows/ or docs/", async () => {
     const out = path.join(tmp, "mixed");
     await put(out, "README.md", "mine");

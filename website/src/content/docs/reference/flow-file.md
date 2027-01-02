@@ -307,7 +307,8 @@ redactions:
 `style` is `box` (solid black, the default) or `pixelate`. A selector masks the
 bounding box of every visible element it matches. A selector with no visible
 match at capture time is skipped with a stderr warning - redacting
-an absent element is vacuously satisfied, never a halt. An annotation
+an absent element is vacuously satisfied, never a halt. When a selector does not parse
+or the page cannot be measured, the step fails and no screenshot is written. An annotation
 anchored to a redacted element would point at a black box; lint rule R010
 flags that.
 

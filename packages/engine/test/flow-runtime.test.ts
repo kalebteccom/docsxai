@@ -7,6 +7,7 @@ import {
   type BrowserDriver,
   type ResolvedRedaction,
   inferHaltCause,
+  RedactionError,
   runFlow,
 } from "../src/flow-runtime.js";
 
@@ -733,6 +734,41 @@ steps:
       runFlow(flow, d, { resolveLocator: (n) => (n === "secret" ? undefined : `#${n}`) }),
     ).rejects.toMatchObject({ name: "FlowExecutionError", stepId: "s1" });
     expect(d.screenshots).toEqual([]);
+  });
+
+  it("halts the step when a redaction cannot be measured, optional steps included", async () => {
+    class UnmeasurableDriver extends FakeDriver {
+      override async screenshot() {
+        throw new RedactionError("cannot measure redaction selector #secret: page went away");
+      }
+    }
+    for (const optional of [false, true]) {
+      const flow = parseFlowFile(
+        `name: f\nsteps:\n  - id: s1\n    action: click\n    target: '#a'\n    optional: ${optional}\n    annotation: { copy: 'Click' }\n    redactions: [{ selector: '#secret' }]\n`,
+      );
+      await expect(runFlow(flow, new UnmeasurableDriver())).rejects.toMatchObject({
+        name: "FlowExecutionError",
+        stepId: "s1",
+        message:
+          'step "s1": no screenshot taken: cannot measure redaction selector #secret: page went away',
+      });
+    }
+  });
+
+  it("names no halt screenshot when none could be taken", async () => {
+    class BrokenDriver extends FakeDriver {
+      override async click(): Promise<void> {
+        throw new Error("no such element");
+      }
+      override async screenshot() {
+        throw new RedactionError("cannot measure");
+      }
+    }
+    const flow = parseFlowFile(
+      `name: f\nsteps:\n  - id: s1\n    action: click\n    target: '#a'\n`,
+    );
+    const halt = runFlow(flow, new BrokenDriver());
+    await expect(halt).rejects.toThrow(/no such element$/);
   });
 
   it("prepends a `[cause: …]` prefix to the halt message when the underlying error names a Playwright actionability state", async () => {

@@ -1,7 +1,8 @@
 // Keystone for selector redactions: real Chromium, the real driver.
 //
 // Claims: every visible match of a selector is masked, also when the first match is hidden; a match
-// that shows up shortly after the capture starts is waited for; the rest of the page is not masked.
+// that shows up shortly after the capture starts is waited for; the rest of the page is not
+// masked; a selector that does not parse leaves no file.
 //
 // Needs Chromium (see keystone.test.ts); skips without it.
 
@@ -54,6 +55,13 @@ describe.skipIf(!chromiumAvailable)("keystone, selector redactions", () => {
     const at = await masked(".secret");
     expect([50, 90].map(at)).toEqual([true, true]);
     expect([10, 70, 130].map(at)).toEqual([false, false, false]);
+  }, 60_000);
+
+  it("writes nothing for a selector that does not parse", async () => {
+    await expect(
+      session.driver.screenshot("bad.png", [{ selector: "div[", style: "box" }]),
+    ).rejects.toMatchObject({ name: "RedactionError" });
+    await expect(fs.access(path.join(tmp, "bad.png"))).rejects.toThrow();
   }, 60_000);
 
   it("waits for a match that becomes visible shortly after", async () => {

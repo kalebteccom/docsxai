@@ -49,7 +49,7 @@ const annotationsFile = () => path.join(ws, "docs", "f", "annotations.json");
 async function runFromB(
   deviceScaleFactor?: number,
   range: { startFrom?: string; stopAfter?: string } = { startFrom: "b" },
-  steps: string[] = [],
+  steps: string[] = ["a", "b"],
 ): Promise<void> {
   const result = await runFlowsInSessions({
     projectDir: ws,
@@ -163,9 +163,9 @@ describe("run of part of a flow, which steps the file keeps", () => {
   }
 
   it("--stop-after keeps the later steps, in flow order", async () => {
-    await seed(["a", "b", "c"]);
-    await runFromB(undefined, { stopAfter: "b" }, ["a", "b", "c"]);
-    expect(await copies()).toEqual(["old a", "new b", "old c"]);
+    await seed(["b", "c", "d"]);
+    await runFromB(undefined, { stopAfter: "b" }, ["b", "c", "d"]);
+    expect(await copies()).toEqual(["new b", "old c", "old d"]);
     expect(lines.join("")).toContain("merged");
   });
 
@@ -177,14 +177,20 @@ describe("run of part of a flow, which steps the file keeps", () => {
 
   it("places a step that had no record yet by its position in the flow", async () => {
     await seed(["a", "c"]);
-    await runFromB(undefined, { stopAfter: "b" }, ["a", "b", "c"]);
+    await runFromB(undefined, { startFrom: "b", stopAfter: "b" }, ["a", "b", "c"]);
     expect(await copies()).toEqual(["old a", "new b", "old c"]);
   });
 
   it("leaves the record of a step the flow no longer has where it was", async () => {
     await seed(["a", "gone", "b", "c"]);
-    await runFromB(undefined, { stopAfter: "b" }, ["a", "b", "c"]);
+    await runFromB(undefined, { startFrom: "b", stopAfter: "b" }, ["a", "b", "c"]);
     expect(await copies()).toEqual(["old a", "old gone", "new b", "old c"]);
+  });
+
+  it("drops the old record of a step in the range that was skipped", async () => {
+    await seed(["a", "b", "c"]);
+    await runFromB(undefined, { stopAfter: "b" }, ["a", "b", "c"]);
+    expect(await copies()).toEqual(["new b", "old c"]);
   });
 
   it("a full run replaces the file", async () => {

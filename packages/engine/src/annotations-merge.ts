@@ -5,11 +5,25 @@
 import { promises as fs } from "node:fs";
 import { type AnnotationRecord, type AnnotationsFile } from "./doc-pack.js";
 
-/** The part of a run result the merge reads. */
+/** A finished run of part of a flow. */
 export interface PartialRun {
-  /** The steps that ran. Their old records are dropped, whether or not they wrote a new one. */
-  steps: ReadonlyArray<{ id: string }>;
+  /** What the run recorded. */
   annotations: AnnotationsFile;
+  /** Every step of the flow, in order. */
+  flowSteps: ReadonlyArray<{ id: string }>;
+  /** First step of the run. Absent: the flow's first. */
+  startFrom?: string | undefined;
+  /** Last step of the run. Absent: the flow's last. */
+  stopAfter?: string | undefined;
+}
+
+/** Ids of the steps the run covered, the optional ones it skipped included. */
+function stepsInRange(run: PartialRun): Set<string> {
+  const ids = run.flowSteps.map((s) => s.id);
+  const fromStart = run.startFrom === undefined ? ids : ids.slice(ids.indexOf(run.startFrom));
+  // A `stopAfter` that lies before `startFrom` is never reached: the run goes on to the last step.
+  const last = run.stopAfter === undefined ? -1 : fromStart.indexOf(run.stopAfter);
+  return new Set(last === -1 ? fromStart : fromStart.slice(0, last + 1));
 }
 
 /**
@@ -29,7 +43,8 @@ function inFlowOrder(records: AnnotationRecord[], stepIds: readonly string[]): A
 
 /**
  * The annotations file to write after a partial run: the records of `run` plus those on disk at
- * `annotationsPath` for the steps it did not run, in flow order. File-level fields are the run's own,
+ * `annotationsPath` for the steps outside its range, in flow order. A step inside the range keeps no
+ * old record, also when it wrote none (an optional step that was skipped). File-level fields are the run's own,
  * except that `browser_build` is left out when the kept steps were captured with another build. An
  * existing file that cannot be read, is not an annotations file or was captured at another scale
  * is replaced by the run's records alone, and `warn` says so.
@@ -37,7 +52,6 @@ function inFlowOrder(records: AnnotationRecord[], stepIds: readonly string[]): A
 export async function mergePartialRun(
   annotationsPath: string,
   run: PartialRun,
-  flowSteps: ReadonlyArray<{ id: string }>,
   warn: (message: string) => void,
 ): Promise<AnnotationsFile> {
   const fresh = run.annotations;
@@ -65,9 +79,9 @@ export async function mergePartialRun(
     );
     return fresh;
   }
-  const ran = new Set([...run.steps.map((s) => s.id), ...fresh.annotations.map((a) => a.step)]);
-  const kept = existing.annotations.filter((a) => !ran.has(a.step));
-  const stepIds = flowSteps.map((s) => s.id);
+  const covered = stepsInRange(run);
+  const kept = existing.annotations.filter((a) => !covered.has(a.step));
+  const stepIds = run.flowSteps.map((s) => s.id);
   const merged = { ...fresh, annotations: inFlowOrder([...kept, ...fresh.annotations], stepIds) };
   if (kept.length > 0 && existing.browser_build !== fresh.browser_build)
     delete merged.browser_build;

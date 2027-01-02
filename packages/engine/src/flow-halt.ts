@@ -16,6 +16,20 @@ export class FlowExecutionError extends Error {
 }
 
 /**
+ * A redaction could not be measured, so no screenshot was taken. A driver throws it from
+ * `screenshot`, and the runtime halts the step: unlike other capture problems it is not skipped.
+ */
+export class RedactionError extends Error {
+  constructor(
+    message: string,
+    readonly cause?: unknown,
+  ) {
+    super(message);
+    this.name = "RedactionError";
+  }
+}
+
+/**
  * Best-effort 1-line cause extracted from a Playwright actionability log (or similar driver
  * error). Returns undefined when nothing matches, keeps the halt message short rather than
  * guessing. Surfaced as a `[cause]` prefix on the halt message so the agent doesn't have to

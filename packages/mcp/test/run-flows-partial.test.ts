@@ -47,23 +47,24 @@ async function runFlows(args: Record<string, unknown>) {
 }
 
 describe("run_flows over part of a flow", () => {
-  it.each([{ stopAfter: "b" }, { startFrom: "b" }, { startFrom: "b", stopAfter: "b" }])(
-    "merges by step id, in flow order, with %j",
-    async (range) => {
-      const annotations = ["a", "b", "c"].map((s) => record(s, `old ${s}`));
-      await fs.writeFile(
-        annotationsFile(),
-        JSON.stringify({ schema: "docsxai/annotations@1", flow: "f", annotations }),
-      );
-      const flow = await runFlows(range);
-      expect(flow).toMatchObject({ ok: true, annotationCount: 3 });
-      expect(flow).not.toHaveProperty("warnings");
-      const written = JSON.parse(await fs.readFile(annotationsFile(), "utf8")) as {
-        annotations: Array<{ copy: string }>;
-      };
-      expect(written.annotations.map((a) => a.copy)).toEqual(["old a", "new b", "old c"]);
-    },
-  );
+  it.each([
+    [{ stopAfter: "b" }, ["new b", "old c"]],
+    [{ startFrom: "b" }, ["old a", "new b"]],
+    [{ startFrom: "b", stopAfter: "b" }, ["old a", "new b", "old c"]],
+  ])("keeps the records outside %j, in flow order", async (range, want) => {
+    const annotations = ["a", "b", "c"].map((s) => record(s, `old ${s}`));
+    await fs.writeFile(
+      annotationsFile(),
+      JSON.stringify({ schema: "docsxai/annotations@1", flow: "f", annotations }),
+    );
+    const flow = await runFlows(range);
+    expect(flow).toMatchObject({ ok: true, annotationCount: want.length });
+    expect(flow).not.toHaveProperty("warnings");
+    const written = JSON.parse(await fs.readFile(annotationsFile(), "utf8")) as {
+      annotations: Array<{ copy: string }>;
+    };
+    expect(written.annotations.map((a) => a.copy)).toEqual(want);
+  });
 
   it("says why the other steps are gone when the file on disk is unusable", async () => {
     await fs.writeFile(annotationsFile(), "{ not json");
