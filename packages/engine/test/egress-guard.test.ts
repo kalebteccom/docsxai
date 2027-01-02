@@ -1,13 +1,11 @@
 // The request guard: which URLs `requestProblem` refuses, how `installEgressGuard` turns that into
 // an abort on every request of a context, and how the environment switches are read. No browser
-// starts. Redirects are modelled the way Chromium reports them: each hop is a new request that
-// goes through the route handler again. The hops run against an in-process HTTP server on
-// loopback; a resolver the test injects maps names to addresses, so no DNS is touched.
+// starts, and a resolver the test injects maps names to addresses, so no DNS is touched. Redirect
+// hops, which Playwright does not route, are covered in egress-proxy.test.ts.
 
-import * as http from "node:http";
-import type { AddressInfo } from "node:net";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  checkTarget,
   egressContextOptions,
   egressGuardFromEnv,
   envFlagOff,
@@ -91,6 +89,29 @@ describe("egressGuardFromEnv", () => {
   it("blocks service workers on a guarded context only", () => {
     expect(egressContextOptions({})).toEqual({ serviceWorkers: "block" });
     expect(egressContextOptions(undefined)).toEqual({});
+  });
+});
+
+describe("checkTarget", () => {
+  it("returns the addresses it checked, so a caller can connect to one of them", async () => {
+    expect(await checkTarget("https://public.test/", { lookup })).toEqual({
+      problem: null,
+      addresses: ["93.184.216.34"],
+    });
+    expect(await checkTarget("http://127.0.0.1:3000/", { lookup })).toEqual({
+      problem: null,
+      addresses: ["127.0.0.1"],
+    });
+    expect(await checkTarget("http://[::1]:3000/", { lookup })).toEqual({
+      problem: null,
+      addresses: ["::1"],
+    });
+  });
+
+  it("returns no address for a refused target", async () => {
+    expect(await checkTarget("http://mixed.test/", { lookup })).toEqual({
+      problem: "mixed.test resolves to 169.254.169.254, a link-local or cloud-metadata address",
+    });
   });
 });
 
@@ -373,124 +394,5 @@ describe("installEgressGuard", () => {
         expect(line).not.toContain(hidden);
       }
     });
-  });
-});
-
-describe("a redirect hop to a refused address", () => {
-  const hits: string[] = [];
-  let server: http.Server;
-  let port = 0;
-
-  beforeAll(async () => {
-    server = http.createServer((req, res) => {
-      hits.push(req.url ?? "");
-      if (req.url === "/to-metadata") {
-        res.writeHead(302, { location: "http://metadata.test/latest/meta-data/?x=1" });
-      } else if (req.url === "/to-nip") {
-        res.writeHead(302, { location: "http://169.254.169.254.nip.io/latest/meta-data/" });
-      } else if (req.url === "/to-final") {
-        res.writeHead(302, { location: "/final" });
-      } else {
-        res.writeHead(200, { "content-type": "text/plain" });
-      }
-      res.end("body");
-    });
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    port = (server.address() as AddressInfo).port;
-  });
-  afterAll(async () => {
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-  });
-
-  /** GET `url` from the fake server whatever its host name says; every name maps to the server. */
-  const get = (url: string): Promise<{ status: number; location?: string }> =>
-    new Promise((resolve, reject) => {
-      const u = new URL(url);
-      http
-        .get(
-          { host: "127.0.0.1", port, path: u.pathname + u.search, headers: { host: u.host } },
-          (res) => {
-            res.resume();
-            res.on("end", () => {
-              const location = res.headers.location;
-              resolve({ status: res.statusCode ?? 0, ...(location ? { location } : {}) });
-            });
-          },
-        )
-        .on("error", reject);
-    });
-
-  /** Navigate the way Chromium does: a redirect is a new request, so it goes through the handler. */
-  async function navigate(start: string, guard: EgressGuardOptions) {
-    hits.length = 0;
-    const fake = fakeContext();
-    await installEgressGuard(fake.context, guard);
-    const log: string[] = [];
-    let url = start;
-    for (let hop = 0; hop < 5; hop++) {
-      const outcome = await fake.request(url);
-      if (outcome !== "continue") {
-        log.push(`${outcome} ${url}`);
-        return log;
-      }
-      const res = await get(url);
-      log.push(`${res.status} ${url}`);
-      if (res.status < 300 || res.status >= 400 || !res.location) return log;
-      url = new URL(res.location, url).href;
-    }
-    return log;
-  }
-
-  it("is aborted before it reaches the address the allowed host redirected to", async () => {
-    const blocked: string[] = [];
-    const log = await navigate(`http://app.test:${port}/to-metadata`, {
-      lookup,
-      onBlock: (url, reason, detail) => blocked.push(`${url} ${reason} | ${detail}`),
-    });
-    expect(log).toEqual([
-      `302 http://app.test:${port}/to-metadata`,
-      "abort:blockedbyclient http://metadata.test/latest/meta-data/?x=1",
-    ]);
-    expect(hits).toEqual(["/to-metadata"]);
-    expect(blocked).toEqual([
-      "http://metadata.test/latest/meta-data/ address not allowed | metadata.test resolves to 169.254.169.254, a link-local or cloud-metadata address",
-    ]);
-  });
-
-  it("is aborted when the hop names the address through a wildcard DNS host", async () => {
-    const log = await navigate(`http://app.test:${port}/to-nip`, { lookup, onBlock: () => {} });
-    expect(log.at(-1)).toBe(
-      "abort:blockedbyclient http://169.254.169.254.nip.io/latest/meta-data/",
-    );
-    expect(hits).toEqual(["/to-nip"]);
-  });
-
-  it("follows a redirect that stays on the allowed host", async () => {
-    const log = await navigate(`http://app.test:${port}/to-final`, { lookup });
-    expect(log).toEqual([
-      `302 http://app.test:${port}/to-final`,
-      `200 http://app.test:${port}/final`,
-    ]);
-    expect(hits).toEqual(["/to-final", "/final"]);
-  });
-
-  it("refuses the first request too under denyPrivate, as the server is on loopback", async () => {
-    const log = await navigate(`http://app.test:${port}/to-final`, {
-      lookup,
-      denyPrivate: true,
-      onBlock: () => {},
-    });
-    expect(log).toEqual([`abort:blockedbyclient http://app.test:${port}/to-final`]);
-    expect(hits).toEqual([]);
-  });
-
-  it("sends nothing when the resolver fails", async () => {
-    const failing: HostLookup = () => Promise.reject(new Error("SERVFAIL"));
-    const log = await navigate(`http://app.test:${port}/to-final`, {
-      lookup: failing,
-      onBlock: () => {},
-    });
-    expect(log).toEqual([`abort:blockedbyclient http://app.test:${port}/to-final`]);
-    expect(hits).toEqual([]);
   });
 });

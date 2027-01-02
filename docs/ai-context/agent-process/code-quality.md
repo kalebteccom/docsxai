@@ -16,7 +16,7 @@ pnpm build
 
 CI runs the same gate in the Woodpecker pipeline (see [`.woodpecker/ci.yaml`](../../../.woodpecker/ci.yaml) and the CI section of [`AGENTS.md`](../../../AGENTS.md)). Pushing a diff that the local gate would reject is a self-inflicted CI failure.
 
-The keystone test (`packages/engine/test/keystone.test.ts`) runs as part of `pnpm test` and requires Chromium. It's the regression gate for runtime behavior. Don't shortcut it.
+The keystone test (`packages/engine/test/keystone.test.ts`) runs as part of `pnpm test` and requires Chromium. In CI it runs in `.woodpecker/browser-tests.yaml`. It's the regression gate for runtime behavior. Don't shortcut it.
 
 If a residual issue remains (e.g. an external dependency emits a warning you can't suppress), document the owner and reason in the PR. Don't leave unexplained global debt.
 

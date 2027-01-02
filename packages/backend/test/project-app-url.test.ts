@@ -190,6 +190,7 @@ describe("SpawnRunner.materializeWorkspace app_url", () => {
     const ws = store.createWorkspace("ws");
     const project = store.createProject(ws.id, "site", appUrl);
     const rev = store.createRevision(ws.id, project.id, "run", "ci");
+    store.finalizeRevision(ws.id, project.id, rev.id);
     const job = {
       delivery_id: "d",
       event: "push",
@@ -453,6 +454,7 @@ describe("SpawnRunner.materializeWorkspace host rules", () => {
     // Stored directly, as a record written before the check existed or by another store would be.
     const project = store.createProject(ws.id, "site", appUrl);
     const rev = store.createRevision(ws.id, project.id, "run", "ci");
+    store.finalizeRevision(ws.id, project.id, rev.id);
     const job = {
       delivery_id: "d",
       event: "push",

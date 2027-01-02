@@ -518,6 +518,7 @@ describe("baseline + diff CLI", () => {
     await fs.access(path.join(ws, ".baseline", "flows", "checkout.flow.yaml"));
     await fs.access(path.join(ws, ".baseline", "docs", "checkout", "screenshots", "pay.png"));
     await fs.access(path.join(ws, ".baseline", "docs", "checkout", "pay.md"));
+    await fs.access(path.join(ws, ".baseline", ".docsxai-baseline.json"));
 
     out = "";
     expect(await main(["diff", ws])).toBe(0);
@@ -591,7 +592,11 @@ describe("baseline + diff CLI", () => {
     copy.mockRestore();
     await fs.access(kept);
     await fs.access(path.join(ws, ".baseline", "flows", "checkout.flow.yaml"));
-    expect((await fs.readdir(path.join(ws, ".baseline"))).sort()).toEqual(["docs", "flows"]);
+    expect((await fs.readdir(path.join(ws, ".baseline"))).sort()).toEqual([
+      ".docsxai-baseline.json",
+      "docs",
+      "flows",
+    ]);
   });
 
   it("baseline --out pointing at the workspace is refused and leaves flows/ and docs/ alone", async () => {

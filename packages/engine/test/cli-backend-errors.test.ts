@@ -132,6 +132,18 @@ describe("explainBackendFailure", () => {
     expect(text).not.toContain("code=xyz");
   });
 
+  it("explains a URL fetch refuses, without its credentials", () => {
+    const quoted = "http://ops" + ":s3cret@h.example/v1/workspaces";
+    const e = new TypeError(
+      `Request cannot be constructed from a URL that includes credentials: ${quoted}`,
+    );
+    const text = explainBackendFailure(e, quoted, "/ws")!;
+    expect(text).toContain("cannot use the backend URL (");
+    expect(text).toContain("credentials: http://h.example/v1/workspaces)");
+    expect(text).toContain("no user:password in it");
+    expect(text).not.toContain("s3cret");
+  });
+
   it("returns undefined for an error that is not a backend failure", () => {
     expect(explainBackendFailure(new RangeError("boom"), URL_REFUSED)).toBeUndefined();
     expect(explainBackendFailure("text", URL_REFUSED)).toBeUndefined();
@@ -271,6 +283,35 @@ describe("login / push / pull failures", () => {
     expect(err).toContain("pull: cannot reach http://127.0.0.1:1");
     expect(err).not.toMatch(/TypeError|\n\s+at /);
   });
+
+  it.each(["login", "push", "pull", "run"])(
+    "%s keeps user:password of the backend URL out of its output",
+    async (cmd) => {
+      const backend_url = "http://ops" + ":s3cret@127.0.0.1:1";
+      await writeConfig({
+        backend_url,
+        backend_workspace_id: "w",
+        backend_project_id: "p",
+        app_url: "http://127.0.0.1:1",
+      });
+      await fs.writeFile(
+        path.join(ws, "flows", "f.flow.yaml"),
+        "name: f\nlocators: { b: '#b' }\nsteps:\n  - id: s\n    action: hover\n    target: $b\n    success: { visible: $b }\n",
+      );
+      // `run` reads a session from the backend for this role.
+      await fs.mkdir(path.join(ws, "auth"));
+      await fs.writeFile(
+        path.join(ws, "auth", "strategy.yaml"),
+        "schema: docsxai/auth-strategy@1\ndefault_role: editor\nroles:\n  editor:\n    strategy: manual-capture\n    cache: { store: backend }\n",
+      );
+      vi.stubEnv("DOCSX_CACHE_KEY", Buffer.alloc(32, 1).toString("base64"));
+      const argv = cmd === "login" ? ["login", "--backend-url", backend_url] : [cmd, ws];
+      expect(await main(argv)).toBe(1);
+      expect(err).toContain(`${cmd}: cannot use the backend URL (`);
+      expect(err).toContain("127.0.0.1:1");
+      expect(err).not.toContain("s3cret");
+    },
+  );
 
   it("push with a token the backend rejects says so and names login", async () => {
     const stub = createBackendStub({ token: "the-real-token" });

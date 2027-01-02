@@ -1,0 +1,11 @@
+{
+  "name": "docsxai-test-projection-plugin",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Local path publisher plugin fixture, accepts only an ADF projection like the bundled publishers.",
+  "docsxai": {
+    "namespace": "projection",
+    "kind": "publisher",
+    "register": "register.mjs"
+  }
+}

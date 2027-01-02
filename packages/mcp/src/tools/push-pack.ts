@@ -6,10 +6,10 @@ import * as path from "node:path";
 import {
   createBackendClient,
   describeFsProblem,
+  ensureBackendBinding,
   readDocPack,
   resolveWorkspacePath,
   uploadScreenshotBlobs,
-  writeFileAtomic,
   type DocPackPayloads,
 } from "@docsxai/engine";
 import { z } from "zod";
@@ -116,29 +116,13 @@ export const pushPackTool = defineTool({
           "fix the unreadable doc-pack file, then retry push_pack",
         );
       }
-      let wsId = wsCfg.backend_workspace_id;
-      let projectId = wsCfg.backend_project_id;
-      let createdBinding = false;
-      const name = path.basename(path.resolve(ws));
-      if (!wsId) {
-        wsId = (await client.createWorkspace(name)).id;
-        createdBinding = true;
-      }
-      if (!projectId) {
-        projectId = (await client.createProject(wsId, name)).id;
-        createdBinding = true;
-      }
-      if (createdBinding) {
-        await writeFileAtomic(
-          cfgPath,
-          JSON.stringify(
-            { ...wsCfg, backend_workspace_id: wsId, backend_project_id: projectId },
-            null,
-            2,
-          ) + "\n",
-          "utf8",
-        );
-      }
+      const binding = await ensureBackendBinding(
+        client,
+        ws,
+        wsCfg,
+        path.basename(path.resolve(ws)),
+      );
+      const { wsId, projectId } = binding;
 
       const rev = await client.createRevision(wsId, projectId, { kind, author });
       let screenshots: { uploaded: number; skipped: number } | undefined;
@@ -161,7 +145,7 @@ export const pushPackTool = defineTool({
         author,
         artifactsPushed: pushed,
         ...(screenshots ? { screenshots } : {}),
-        ...(createdBinding ? { createdBinding: true } : {}),
+        ...(binding.createdAny ? { createdBinding: true } : {}),
       });
     } catch (e) {
       const failure = backendFailure(e, ctx);

@@ -7,6 +7,7 @@
 import { promises as fs } from "node:fs";
 import { z } from "zod";
 import {
+  appOriginOf,
   AuthStrategyConfigError,
   emptyStorageState,
   maskSecret,
@@ -59,7 +60,7 @@ export class MtlsStrategy implements AuthStrategy {
     await assertPemFile("cert", certPath);
     await assertPemFile("key", keyPath);
 
-    const origin = opts.origin ?? new URL(ctx.baseURL).origin;
+    const origin = opts.origin ?? appOriginOf(this.name, ctx.baseURL);
     return {
       storageState: emptyStorageState(),
       contextOptions: {

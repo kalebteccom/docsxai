@@ -15,12 +15,13 @@ const FLOWS = {
   },
 };
 
-function seed() {
+function seed(flows: unknown = FLOWS) {
   const store = new MemoryStore();
   const ws = store.createWorkspace("ws");
   const project = store.createProject(ws.id, "site");
   const rev = store.createRevision(ws.id, project.id, "run", "ci");
-  store.putArtifact(ws.id, project.id, rev.id, "flows", FLOWS);
+  store.putArtifact(ws.id, project.id, rev.id, "flows", flows);
+  store.finalizeRevision(ws.id, project.id, rev.id);
   const job: WebhookJob = {
     delivery_id: "d-1",
     event: "push",
@@ -59,8 +60,7 @@ describe("run history from a webhook run", () => {
   });
 
   it("records a failed run when the revision's payloads cannot be laid out", async () => {
-    const { store, ws, project, rev, job } = seed();
-    store.putArtifact(ws.id, project.id, rev.id, "flows", {
+    const { store, ws, project, rev, job } = seed({
       schema: "docsxai/flows@1",
       files: { "../escape.flow.yaml": "name: x\n" },
     });
@@ -93,4 +93,55 @@ describe("run history from a webhook run", () => {
     await expect(runner.executeRun(job)).rejects.toThrow(/revision no-such-revision/);
     expect(store.listRuns(ws.id, project.id)).toEqual([]);
   });
+});
+
+describe("the revision a webhook run executes against", () => {
+  it("takes the newest finalized revision for head while later ones are still uploading", async () => {
+    const { store, ws, project, rev: first, job } = seed();
+    const second = store.createRevision(ws.id, project.id, "edit", "someone");
+    store.putArtifact(ws.id, project.id, second.id, "flows", FLOWS);
+    store.finalizeRevision(ws.id, project.id, second.id);
+    store.createRevision(ws.id, project.id, "edit", "someone");
+    store.createRevision(ws.id, project.id, "edit", "someone");
+    const runner = new SpawnRunner({ store, engineBin: FAKE_BIN, strategy: noteStrategy });
+    const outcome = await runner.executeRun(job);
+    expect(outcome.ok).toBe(true);
+    const ran = store.listRuns(ws.id, project.id)[0]!.revision_id;
+    expect(ran).toBe(second.id);
+    expect(ran).not.toBe(first.id);
+  });
+
+  it.each(["head", "its id"])(
+    "records a failed run for a revision named by %s when it is not finalized",
+    async (name) => {
+      const { store, ws, job } = seed();
+      const project = store.createProject(ws.id, "uploading");
+      const rev = store.createRevision(ws.id, project.id, "run", "ci");
+      store.putArtifact(ws.id, project.id, rev.id, "flows", FLOWS);
+      job.project_id = project.id;
+      if (name !== "head") job.config.workspace_rev = rev.id;
+      let routed = false;
+      const runner = new SpawnRunner({
+        store,
+        engineBin: FAKE_BIN,
+        strategy: () => {
+          routed = true;
+          return noteStrategy();
+        },
+      });
+      const reason =
+        name === "head"
+          ? "the project has no finalized revision to run"
+          : `revision ${rev.id} is not finalized`;
+      await expect(runner.executeRun(job)).rejects.toThrow(reason);
+      const runs = store.listRuns(ws.id, project.id);
+      expect(runs).toHaveLength(1);
+      expect(runs[0]).toMatchObject({
+        ok: false,
+        revision_id: rev.id,
+        summary: `[webhook push d-1] ${reason}`,
+      });
+      expect(routed).toBe(false);
+    },
+  );
 });

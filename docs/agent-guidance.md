@@ -167,7 +167,7 @@ shots included, with deterministic fills:
 
 ```yaml
 redactions:
-  - { selector: $api_key_field } # solid box over the element's bbox
+  - { selector: $api_key_field } # solid box over every visible match
   - { selector: $billing_total, style: pixelate } # 16-px mosaic
   - { region: { x: 10, y: 80, width: 220, height: 40 } } # fixed CSS-px rect
 ```

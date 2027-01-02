@@ -14,6 +14,7 @@ import { runStrategy, type StrategyRunInfo } from "../src/strategy.js";
 import { signGitHubPayload, type WebhookJob } from "../src/webhook.js";
 
 const RECORDER_PLUGIN_DIR = fileURLToPath(new URL("./fixtures/recorder-plugin", import.meta.url));
+const FAKE_BIN = fileURLToPath(new URL("./fixtures/fake-engine.cjs", import.meta.url));
 const PUSH_FIXTURE = fs.readFileSync(
   new URL("./fixtures/push-event.json", import.meta.url),
   "utf8",
@@ -76,7 +77,7 @@ afterEach(() => {
 describe("wiki-push publisher directories", () => {
   it("loads publishers from DOCSX_BACKEND_PLUGIN_DIRS", async () => {
     const env = { DOCSX_BACKEND_PLUGIN_DIRS: RECORDER_PLUGIN_DIR };
-    const result = await runStrategy(job(), run, { env });
+    const result = await runStrategy(job(), run, { env, engineBin: FAKE_BIN });
     expect(result.ok).toBe(true);
     expect(published()).toBe(true);
   });
@@ -161,7 +162,7 @@ describe("wiki-push publisher env", () => {
       DOCSX_WEBHOOK_SECRET: "hook",
       HOME: "/home/backend",
     };
-    expect((await runStrategy(job(), run, { env })).ok).toBe(true);
+    expect((await runStrategy(job(), run, { env, engineBin: FAKE_BIN })).ok).toBe(true);
     expect(call().secretsEnv).toEqual({
       CONFLUENCE_TOKEN: "c-token",
       CONFLUENCE_EMAIL: "ops@example.com",
@@ -170,7 +171,7 @@ describe("wiki-push publisher env", () => {
 
   it("hands an empty env when no allowlist is set", async () => {
     const env = { DOCSX_BACKEND_PLUGIN_DIRS: RECORDER_PLUGIN_DIR, DOCSX_TOKEN: "ci-token" };
-    expect((await runStrategy(job(), run, { env })).ok).toBe(true);
+    expect((await runStrategy(job(), run, { env, engineBin: FAKE_BIN })).ok).toBe(true);
     expect(call().secretsEnv).toEqual({});
   });
 });
@@ -184,6 +185,7 @@ describe("wiki-push base_url allowlist", () => {
   it("accepts a base_url on an allowlisted https origin", async () => {
     const result = await runStrategy(job({ base_url: "https://acme.atlassian.net/" }), run, {
       env,
+      engineBin: FAKE_BIN,
     });
     expect(result.ok).toBe(true);
   });

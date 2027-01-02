@@ -7,10 +7,19 @@ import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { WebhookConfig, WebhookStrategy } from "../src/api.js";
 import { MemoryStore } from "../src/index.js";
+import {
+  MAX_PAGE_IDS_LENGTH,
+  MAX_WARNING_LENGTH,
+  publishDetail,
+  publishStoppedDetail,
+} from "../src/publish-summary.js";
 import { runStrategy, type StrategyRunInfo } from "../src/strategy.js";
 import type { WebhookJob } from "../src/webhook.js";
 
 const FAKE_BIN = fileURLToPath(new URL("./fixtures/fake-engine.cjs", import.meta.url));
+const PROJECTION_PLUGIN_DIR = fileURLToPath(
+  new URL("./fixtures/projection-plugin", import.meta.url),
+);
 const RECORDER_PLUGIN_DIR = fileURLToPath(new URL("./fixtures/recorder-plugin", import.meta.url));
 
 function makeJob(
@@ -202,7 +211,7 @@ describe("viewer-refresh strategy", () => {
     expect(rendered.toString()).toBe("<html>fake viewer</html>");
     const sha = createHash("sha256").update(rendered).digest("hex");
     expect(store.hasBlob(sha)).toEqual({ sha256: sha, bytes: rendered.byteLength });
-    expect(result.detail).toContain(sha.slice(0, 12));
+    expect(result.detail).toContain(`sha256 ${sha},`);
   });
 
   it("reports a failed render", async () => {
@@ -218,50 +227,175 @@ describe("viewer-refresh strategy", () => {
 });
 
 describe("wiki-push strategy", () => {
-  const env = { DOCSX_BACKEND_PLUGIN_DIRS: RECORDER_PLUGIN_DIR } as NodeJS.ProcessEnv;
+  const env = {
+    DOCSX_BACKEND_PLUGIN_DIRS: [RECORDER_PLUGIN_DIR, PROJECTION_PLUGIN_DIR].join(path.delimiter),
+  } as NodeJS.ProcessEnv;
+  const deps = { env, engineBin: FAKE_BIN };
+  const pushJob = (pluginConfig: Record<string, unknown> = {}, plugin = "projection:push") =>
+    makeJob("wiki-push", {}, { plugin, plugin_config: pluginConfig });
+  const readJson = (file: string) =>
+    JSON.parse(fs.readFileSync(path.join(workspaceDir, file), "utf8"));
+  const published = () => fs.existsSync(path.join(workspaceDir, "published"));
+
+  /** An engine bin whose `export` runs `body` with the workspace path in `ws`. */
+  function engineExporting(body: string): string {
+    const bin = path.join(workspaceDir, "engine.cjs");
+    fs.writeFileSync(
+      bin,
+      `const fs = require("node:fs"); const path = require("node:path");
+const ws = process.argv[4]; const out = path.join(ws, ".export", "adf");
+${body}
+`,
+    );
+    return bin;
+  }
 
   it("loads the publisher plugin from DOCSX_BACKEND_PLUGIN_DIRS and reports the PublishResult", async () => {
-    fs.writeFileSync(
-      path.join(workspaceDir, "projection.json"),
-      JSON.stringify({ sections: ["intro", "flows"] }),
-    );
-    const job = makeJob(
-      "wiki-push",
-      {},
-      { plugin: "recorder:push", plugin_config: { space: "DOCS" } },
-    );
-    const result = await runStrategy(job, run, { env });
+    const result = await runStrategy(pushJob({ space: "DOCS" }, "recorder:push"), run, deps);
     expect(result).toMatchObject({ strategy: "wiki-push", ok: true });
     expect(result.detail).toContain("fake-wiki/SPACE");
     expect(result.detail).toContain("1 created");
     expect(result.detail).toContain("1 updated");
-    const call = JSON.parse(fs.readFileSync(path.join(workspaceDir, "publish-call.json"), "utf8"));
+    const call = readJson("publish-call.json");
     expect(call.config).toMatchObject({ space: "DOCS" });
-    expect(call.projection).toEqual({ sections: ["intro", "flows"] });
+    expect(call.projection).toEqual(readJson(".export/adf/projection.json"));
+  });
+
+  it("exports the projection with the engine and publishes it", async () => {
+    const result = await runStrategy(pushJob(), run, deps);
+    expect(result).toEqual({
+      strategy: "wiki-push",
+      ok: true,
+      detail: 'published to projection-wiki: 1 created; page ids {"project":"1000"}',
+    });
+    expect(readJson("fake-export.json")).toEqual({
+      argv: ["export", "adf", workspaceDir],
+      cwd: fs.realpathSync(workspaceDir),
+      guard: "1",
+    });
+  });
+
+  it("exports a page per flow when plugin_config.mode is page-tree", async () => {
+    const result = await runStrategy(pushJob({ mode: "page-tree" }), run, deps);
+    expect(result.ok).toBe(true);
+    expect(result.detail).toContain('page ids {"project":"1000","checkout":"1001"}');
+    expect(readJson("fake-export.json").argv).toEqual([
+      "export",
+      "adf",
+      workspaceDir,
+      "--mode",
+      "page-tree",
+    ]);
+  });
+
+  it("publishes nothing when the run failed", async () => {
+    const result = await runStrategy(pushJob(), { ...run, ok: false }, deps);
+    expect(result).toEqual({
+      strategy: "wiki-push",
+      ok: false,
+      detail: "nothing published because the run failed",
+    });
+    expect(fs.readdirSync(workspaceDir)).toEqual([]);
+  });
+
+  it("fails with the export's own message when the export exits non-zero", async () => {
+    const engineBin = engineExporting(
+      `process.stderr.write("export adf: bad flow file\\n  next: docsxai lint x\\n"); process.exit(1);`,
+    );
+    const result = await runStrategy(pushJob(), run, { env, engineBin });
+    expect(result).toMatchObject({
+      ok: false,
+      detail: "export exited 1: export adf: bad flow file",
+    });
+    expect(published()).toBe(false);
+  });
+
+  it.each([
+    ["is missing", "", "left no projection file"],
+    [
+      "is a symlink",
+      `fs.mkdirSync(out, { recursive: true }); fs.writeFileSync(path.join(ws, "p.json"), '{"mode":"single","documents":[]}'); fs.symlinkSync(path.join(ws, "p.json"), path.join(out, "projection.json"));`,
+      "left no projection file",
+    ],
+    [
+      "is not JSON",
+      `fs.mkdirSync(out, { recursive: true }); fs.writeFileSync(path.join(out, "projection.json"), "{");`,
+      "not readable JSON",
+    ],
+  ])("publishes nothing when the projection %s", async (_label, body, reason) => {
+    const result = await runStrategy(pushJob(), run, { env, engineBin: engineExporting(body) });
+    expect(result.ok).toBe(false);
+    expect(result.detail).toContain(reason);
+    expect(published()).toBe(false);
+  });
+
+  it("publishes nothing when the export directory leads outside the workspace", async () => {
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), "docsxai-outside-"));
+    try {
+      fs.writeFileSync(path.join(outside, "projection.json"), '{"mode":"single","documents":[]}');
+      const engineBin = engineExporting(
+        `fs.mkdirSync(path.dirname(out)); fs.symlinkSync(${JSON.stringify(outside)}, out, "dir");`,
+      );
+      const result = await runStrategy(pushJob(), run, { env, engineBin });
+      expect(result).toMatchObject({ ok: false, detail: "the export left no projection file" });
+      expect(published()).toBe(false);
+    } finally {
+      fs.rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  it("quotes the last warning, on one line and cut short, when the publisher reports a failure", async () => {
+    const result = await runStrategy(pushJob({ outcome: "refused" }), run, deps);
+    expect(result.ok).toBe(false);
+    expect(result.detail).toContain("the publisher reported a failure for projection-wiki");
+    expect(result.detail).toContain("(2 warnings)");
+    expect(result.detail).toContain("; last warning: conflict in [workspace]/docs xxx");
+    expect(result.detail).not.toContain("first warning");
+    expect(result.detail).not.toContain("\n");
+    expect(result.detail.length).toBeLessThan(600);
+  });
+
+  it("keeps the ids of the pages written before the publisher stopped", async () => {
+    const result = await runStrategy(pushJob({ outcome: "stopped" }), run, deps);
+    expect(result).toEqual({
+      strategy: "wiki-push",
+      ok: false,
+      detail: 'publishing stopped: upload failed with status 500; page ids {"project":"1000"}',
+      log: "publishing stopped: upload failed\nwith status 500",
+    });
   });
 
   it("fails when the configured publisher is not registered", async () => {
-    const job = makeJob("wiki-push", {}, { plugin: "confluence:push", plugin_config: {} });
-    const result = await runStrategy(job, run, { env });
+    const result = await runStrategy(pushJob({}, "confluence:push"), run, deps);
     expect(result.ok).toBe(false);
     expect(result.detail).toContain('publisher "confluence:push" not found');
     expect(result.detail).toContain("recorder:push");
   });
+});
 
-  it("ignores a symlinked projection.json instead of following it", async () => {
-    const outside = path.join(os.tmpdir(), `docsxai-outside-${process.pid}-${Date.now()}.json`);
-    fs.writeFileSync(outside, JSON.stringify({ leaked: true }));
-    try {
-      fs.symlinkSync(outside, path.join(workspaceDir, "projection.json"));
-      const job = makeJob("wiki-push", {}, { plugin: "recorder:push", plugin_config: {} });
-      const result = await runStrategy(job, run, { env });
-      expect(result.ok).toBe(true);
-      const call = JSON.parse(
-        fs.readFileSync(path.join(workspaceDir, "publish-call.json"), "utf8"),
-      );
-      expect(call.projection).toEqual({});
-    } finally {
-      fs.rmSync(outside, { force: true });
-    }
+describe("publishStoppedDetail", () => {
+  it("cuts a long error and keeps the page ids after it", () => {
+    const page = { id: "1000", action: "created", section: "project" };
+    const error = new Error(`failed in ${workspaceDir}/docs\n${"x".repeat(5000)}`);
+    const detail = publishStoppedDetail(error, [page], workspaceDir);
+    expect(detail).toContain("publishing stopped: failed in [workspace]/docs xxx");
+    expect(detail.endsWith('...; page ids {"project":"1000"}')).toBe(true);
+    expect(detail.length).toBeLessThan(MAX_WARNING_LENGTH + 100);
+  });
+});
+
+describe("publishDetail", () => {
+  it("keeps whole page id pairs within the limit and counts the rest", () => {
+    const pages = Array.from({ length: 200 }, (_, i) => ({
+      id: String(100000 + i),
+      action: "updated",
+      section: `flow-${i}`,
+    }));
+    const detail = publishDetail({ ok: true, target: "wiki", pages, warnings: [] }, workspaceDir);
+    const m = /; page ids (\{.*\}) and (\d+) more$/.exec(detail);
+    const shown = JSON.parse(m![1]!) as Record<string, string>;
+    expect(m![1]!.length).toBeLessThanOrEqual(MAX_PAGE_IDS_LENGTH + 2);
+    expect(shown["flow-0"]).toBe("100000");
+    expect(Object.keys(shown).length + Number(m![2])).toBe(200);
   });
 });

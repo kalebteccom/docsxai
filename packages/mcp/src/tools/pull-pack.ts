@@ -3,26 +3,20 @@
 import { promises as fs } from "node:fs";
 import {
   createBackendClient,
-  fetchScreenshotBlobs,
+  downloadRevision,
+  flowsNotInPack,
   resolveWorkspacePath,
+  RevisionNotFinalizedError,
   UnsafePackNameError,
   writeDocPack,
-  type DocPackPayloads,
-  type RevisionArtifact,
 } from "@docsxai/engine";
 import { z } from "zod";
 import { backendFailure } from "../backend-failure.js";
 import { assertBaseUrlAllowed } from "../http-egress.js";
 import { defineTool, fail, ok, requireWorkspace, WORKSPACE_ARG } from "../shared.js";
 
-/** The artifact slots a revision holds; any other name in a revision is not requested. */
-const KNOWN_ARTIFACTS: readonly RevisionArtifact[] = [
-  "flows",
-  "annotations",
-  "screenshots",
-  "style",
-  "locators",
-];
+/** Flow names listed in `localOnlyFlows`; `localOnlyFlowCount` has the full number. */
+const MAX_LOCAL_ONLY_FLOWS = 50;
 
 const BINDING_KEYS = ["backend_url", "backend_workspace_id", "backend_project_id"] as const;
 
@@ -64,11 +58,18 @@ export const pullPackTool = defineTool({
     "annotation, screenshot, style and locator files the revision contains, so push_pack first " +
     "if you have local edits you want to keep. Needs the workspace bound to a backend " +
     "(backend_url plus workspace and project ids in .docsxai.json; push_pack creates the ids) " +
-    "and a valid backend token. Returns { revision, kind, author, filesWritten } (plus " +
-    "skippedArtifacts when the revision lists unrecognized artifact names).",
+    "and a valid backend token. Only finalized revisions are pulled. Returns { revision, kind, " +
+    "author, filesWritten }, plus skippedHead when the head revision is not finalized and an " +
+    "older one was used, localOnlyFlows and localOnlyFlowCount for local flows the revision does " +
+    "not have (nothing is deleted), and skippedArtifacts when the revision lists unrecognized " +
+    "artifact names.",
   inputSchema: {
     workspace: WORKSPACE_ARG,
-    rev: z.string().min(1).optional().describe("Revision id to pull (default: the head revision)"),
+    rev: z
+      .string()
+      .min(1)
+      .optional()
+      .describe("Revision id to pull (default: the newest finalized revision)"),
   },
   async handler(args, ctx) {
     const ws = await requireWorkspace(args.workspace, ctx);
@@ -85,28 +86,14 @@ export const pullPackTool = defineTool({
     await assertBaseUrlAllowed(wsCfg.backend_url, ctx);
     try {
       const client = await createBackendClient({ baseUrl: wsCfg.backend_url, workspaceDir: ws });
-      const rev = await client.getRevision(
+      const pulled = await downloadRevision(
+        client,
         wsCfg.backend_workspace_id,
         wsCfg.backend_project_id,
-        args.rev ?? "head",
+        args.rev,
       );
-      const payloads: Partial<DocPackPayloads> = {};
-      const skippedArtifacts: string[] = [];
-      for (const artifact of rev.artifacts) {
-        if (!KNOWN_ARTIFACTS.includes(artifact)) {
-          skippedArtifacts.push(String(artifact));
-          continue;
-        }
-        (payloads as Record<string, unknown>)[artifact] = await client.getArtifact(
-          wsCfg.backend_workspace_id,
-          wsCfg.backend_project_id,
-          rev.id,
-          artifact,
-        );
-      }
-      const screenshotBytes = payloads.screenshots
-        ? await fetchScreenshotBlobs(payloads.screenshots, client)
-        : undefined;
+      const { revision: rev, payloads, screenshotBytes, skippedArtifacts } = pulled;
+      const localOnly = await flowsNotInPack(ws, payloads);
       const r = await writeDocPack(ws, payloads, screenshotBytes ? { screenshotBytes } : {});
       return ok({
         workspace: ws,
@@ -114,13 +101,31 @@ export const pullPackTool = defineTool({
         kind: rev.kind,
         author: rev.author,
         filesWritten: r.filesWritten,
+        ...(pulled.skippedHead !== undefined ? { skippedHead: pulled.skippedHead } : {}),
         ...(skippedArtifacts.length > 0 ? { skippedArtifacts } : {}),
+        ...(localOnly.length > 0
+          ? {
+              localOnlyFlows: localOnly.slice(0, MAX_LOCAL_ONLY_FLOWS),
+              localOnlyFlowCount: localOnly.length,
+              hint:
+                "localOnlyFlows are not in this revision and were kept. The next push_pack uploads " +
+                "them: check with the user whether to delete their flow files first",
+            }
+          : {}),
       });
     } catch (e) {
       if (e instanceof UnsafePackNameError) {
         return fail(
           ctx.workspaceRoot ? "the revision names an unsafe file path" : e.message,
           "the revision names a file a workspace would not produce; nothing was written",
+        );
+      }
+      if (e instanceof RevisionNotFinalizedError) {
+        return fail(
+          e.message,
+          e.requested === undefined
+            ? "nothing was written; retry once the running push has finished, or push_pack from the workspace that has the files"
+            : "nothing was written; omit `rev` to pull the newest finalized revision",
         );
       }
       const failure = backendFailure(e, ctx);

@@ -1,6 +1,8 @@
 // Argument parsing for the `docsxai-backend` bin. Strict on purpose: a mistyped `--data-dir` that
 // was ignored would start an in-memory server the operator believes is persistent.
 
+import { refreshTokenTtlMs } from "./oauth.js";
+
 export const CLI_USAGE = "usage: docsxai-backend [--port=<0-65535>] [--data-dir=<dir>]";
 export const DEFAULT_PORT = 4477;
 
@@ -19,6 +21,19 @@ function flagValue(
   const following = argv[i + 1];
   if (following === undefined || following.startsWith("--")) return { value: undefined, next: i };
   return { value: following, next: i + 1 };
+}
+
+/** Why a server setting in `env` cannot be used, or undefined. */
+function envProblem(env: NodeJS.ProcessEnv): string | undefined {
+  if (env.DOCSX_TOKEN?.trim() === "") {
+    return "DOCSX_TOKEN is set but empty: give it a value, or unset it to run without a token";
+  }
+  try {
+    refreshTokenTtlMs(env);
+  } catch (e) {
+    return (e as Error).message;
+  }
+  return undefined;
 }
 
 export function parseCliArgs(argv: string[], env: NodeJS.ProcessEnv): CliParse {
@@ -46,5 +61,7 @@ export function parseCliArgs(argv: string[], env: NodeJS.ProcessEnv): CliParse {
   if (!(port >= 0 && port <= 65535)) {
     return { ok: false, message: `invalid port "${rawPort}" (expected 0-65535)` };
   }
+  const badEnv = envProblem(env);
+  if (badEnv) return { ok: false, message: badEnv };
   return { ok: true, port, dataDir: dirArg ?? (env.DOCSX_DATA_DIR || undefined) };
 }

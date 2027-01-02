@@ -133,7 +133,7 @@ describe("guru publisher: idempotency (fake Guru)", () => {
     expect(run1.target).toBe(`guru:collection/${COLLECTION}`);
     expect(run1.pages.map((p) => [p.section, p.action])).toEqual([["project", "created"]]);
     expect(run1.pages[0]!.url).toMatch(/^https:\/\/app\.getguru\.com\/card\//);
-    expect(server.writes).toBe(4); // 2 images + 1 card + the manifest card
+    expect(server.writes).toBe(5); // 2 images + 1 card + the manifest card before and after it
     expect(server.cards.size).toBe(2);
     expect(server.uploads.map((u) => u.filename).sort()).toEqual([
       "checkout--step-1.png",
@@ -162,7 +162,7 @@ describe("guru publisher: idempotency (fake Guru)", () => {
       ["login", "created"],
     ]);
     expect(cardsTitled("[Docs] Shop docs")).toHaveLength(1);
-    expect(server.writes).toBe(6); // 2 images + 3 cards + the manifest card
+    expect(server.writes).toBe(9); // 2 images + 3 cards + the manifest card first and after each card
     expect(server.cards.size).toBe(4);
     const checkoutId = run1.pages[1]!.id;
     const baseline = server.writes;
@@ -180,7 +180,7 @@ describe("guru publisher: idempotency (fake Guru)", () => {
       ["login", "unchanged"],
     ]);
     expect(run2.pages[1]!.id).toBe(checkoutId);
-    expect(server.writes - baseline).toBe(2); // the checkout card + the manifest card
+    expect(server.writes - baseline).toBe(3); // the checkout card + the manifest card before and after it
     expect(server.cards.size).toBe(4);
     expect(server.cards.get(checkoutId)!.content).toContain("with new copy.");
     expect(server.cards.get(checkoutId)!.version).toBe(2);
@@ -206,7 +206,7 @@ describe("guru publisher: idempotency (fake Guru)", () => {
     const changed = await projectDocPackToAdf({ workspaceDir: dir });
     const run2 = await publisher.publish(makeCtx(dir, changed, log));
     expect(run2.pages.map((p) => p.action)).toEqual(["updated"]);
-    expect(server.writes - baseline).toBe(3); // one image, the card, the manifest card
+    expect(server.writes - baseline).toBe(4); // one image, the card, the manifest card twice
     expect(server.uploads).toHaveLength(3);
     const newest = server.uploads[2]!;
     expect(newest.filename).toBe("login--step-1.png");
@@ -222,7 +222,7 @@ describe("guru publisher: idempotency (fake Guru)", () => {
     const run2 = await publisher.publish(makeCtx(dir, projection, capture().log, { force: true }));
     expect(run2.pages.map((p) => p.action)).toEqual(["updated"]);
     expect(run2.pages[0]!.id).toBe(run1.pages[0]!.id);
-    expect(server.writes - baseline).toBe(4); // 2 images, the card, the manifest card
+    expect(server.writes - baseline).toBe(5); // 2 images, the card, the manifest card twice
     expect(server.cards.size).toBe(2);
   });
 
@@ -567,26 +567,47 @@ describe("guru publisher: timeouts", () => {
     expect(server.cards.size).toBe(0);
   });
 
+  it("tries a manifest card that hangs on creation once, and creates no page card", async () => {
+    const dir = await makeWorkspace();
+    const projection = await projectDocPackToAdf({ workspaceDir: dir });
+    server.stall = ["POST /api/v1/cards/extended"];
+    await expect(
+      createGuruPublisher(FAST).publish(makeCtx(dir, projection, capture().log)),
+    ).rejects.toThrow(/POST \/cards\/extended timed out after 300 ms/);
+    expect(server.requests.filter((r) => r === "POST /api/v1/cards/extended")).toHaveLength(1);
+    expect(server.cards.size).toBe(0);
+  });
+
   it("a manifest write that hangs ends in a timeout and keeps the first error", async () => {
     const dir = await makeWorkspace();
     const projection = await projectDocPackToAdf({ workspaceDir: dir });
-    // Every card create stalls: the page card times out, then the manifest write does too.
-    server.stall = ["POST /api/v1/cards/extended"];
+    // The intro card goes through. The next page uploads its images, its card is refused, and the
+    // manifest write that would record those images stalls.
+    projection.documents.unshift({
+      section: "intro",
+      title: "Intro",
+      adf: { version: 1, type: "doc", content: [para(txt("Intro"))] },
+      attachments: [],
+    });
+    let creates = 0;
+    server.intercept = (request) => {
+      if (request === "POST /api/v1/cards/extended" && ++creates === 3) return { status: 500 };
+      return creates === 3 && request.startsWith("PUT ") ? "stall" : undefined;
+    };
     const { log, lines } = capture();
     const started = Date.now();
     await expect(createGuruPublisher(FAST).publish(makeCtx(dir, projection, log))).rejects.toThrow(
-      /POST \/cards\/extended timed out after 300 ms/,
+      /POST \/cards\/extended returned HTTP 500/,
     );
     expect(Date.now() - started).toBeLessThan(5000);
     expect(lines.some((l) => l.includes("manifest write failed"))).toBe(true);
-    expect(server.cards.size).toBe(0);
   });
 
   it("a manifest write that times out fails a push that had no other error", async () => {
     const dir = await makeWorkspace();
     const projection = await projectDocPackToAdf({ workspaceDir: dir });
     const publisher = createGuruPublisher(FAST);
-    await publisher.publish(makeCtx(dir, projection, capture().log));
+    const run1 = await publisher.publish(makeCtx(dir, projection, capture().log));
     const manifestId = manifestCard().id;
 
     await fs.writeFile(path.join(dir, "docs", "checkout", "step-1.md"), "New copy.\n", "utf8");
@@ -595,6 +616,145 @@ describe("guru publisher: timeouts", () => {
     await expect(publisher.publish(makeCtx(dir, changed, capture().log))).rejects.toThrow(
       /PUT \/cards\/\{id\}\/extended timed out after 300 ms/,
     );
+    // The page card waits for the manifest, so it is still the one from the first push.
+    expect(server.cards.get(run1.pages[0]!.id)!.version).toBe(1);
+  });
+});
+
+describe("guru publisher: interrupted pushes", () => {
+  const CREATE = "POST /api/v1/cards/extended";
+
+  it("creates no page card when the manifest card cannot be created, and the next push does", async () => {
+    const dir = await makeWorkspace();
+    const projection = await projectDocPackToAdf({ workspaceDir: dir });
+    const publisher = createGuruPublisher(LOOPBACK);
+    server.intercept = (request) => (request === CREATE ? { status: 500 } : undefined);
+    await expect(publisher.publish(makeCtx(dir, projection, capture().log))).rejects.toThrow(
+      /HTTP 500/,
+    );
+    expect(server.cards.size).toBe(0);
+
+    server.intercept = null;
+    const run2 = await publisher.publish(makeCtx(dir, projection, capture().log));
+    expect(run2.pages.map((p) => p.action)).toEqual(["created"]);
+    expect(server.cards.size).toBe(2);
+  });
+
+  it("finds the cards it already created when every request fails partway", async () => {
+    const dir = await makeWorkspace();
+    const projection = await projectDocPackToAdf({ workspaceDir: dir, options: PAGE_TREE });
+    const publisher = createGuruPublisher(LOOPBACK);
+    let creates = 0;
+    server.intercept = (request) => {
+      if (request === CREATE) creates++;
+      return creates >= 3 ? { status: 500 } : undefined; // the manifest and the overview go through
+    };
+    await expect(publisher.publish(makeCtx(dir, projection, capture().log))).rejects.toThrow(
+      /HTTP 500/,
+    );
+    expect(server.cards.size).toBe(2);
+
+    server.intercept = null;
+    const run2 = await publisher.publish(makeCtx(dir, projection, capture().log));
+    expect(run2.pages.map((p) => p.action)).toEqual(["unchanged", "created", "created"]);
+    expect(cardsTitled("Shop docs")).toHaveLength(1);
+    expect(server.cards.size).toBe(4);
+  });
+
+  it("writes the first pack again after an update whose manifest write failed", async () => {
+    const dir = await makeWorkspace();
+    const publisher = createGuruPublisher(LOOPBACK);
+    const packA = await projectDocPackToAdf({ workspaceDir: dir });
+    const run1 = await publisher.publish(makeCtx(dir, packA, capture().log));
+    const card = server.cards.get(run1.pages[0]!.id)!;
+
+    await fs.writeFile(path.join(dir, "docs", "checkout", "step-1.md"), "Copy of B.\n", "utf8");
+    const packB = await projectDocPackToAdf({ workspaceDir: dir });
+    const manifestWrite = `PUT /api/v1/cards/${manifestCard().id}/extended`;
+    let manifestWrites = 0;
+    server.intercept = (request) =>
+      request === manifestWrite && ++manifestWrites === 2 ? { status: 500 } : undefined;
+    await expect(publisher.publish(makeCtx(dir, packB, capture().log))).rejects.toThrow(/HTTP 500/);
+    expect(card.content).toContain("Copy of B.");
+
+    server.intercept = null;
+    const { log, lines } = capture();
+    const run3 = await publisher.publish(makeCtx(dir, packA, log));
+    expect(run3.pages.map((p) => [p.id, p.action])).toEqual([[card.id, "updated"]]);
+    expect(card.content).not.toContain("Copy of B.");
+    expect(lines.filter((l) => l.includes("is not valid"))).toEqual([]);
+  });
+
+  it("retries a 429 after the wait Retry-After names", async () => {
+    const dir = await makeWorkspace();
+    const projection = await projectDocPackToAdf({ workspaceDir: dir });
+    const waits: number[] = [];
+    let searches = 0;
+    server.intercept = (request) =>
+      request === "GET /api/v1/search/query" && ++searches === 1
+        ? { status: 429, headers: { "retry-after": "2" } }
+        : undefined;
+    const sleep = async (ms: number) => {
+      waits.push(ms);
+    };
+    const run = await createGuruPublisher({ ...LOOPBACK, sleep }).publish(
+      makeCtx(dir, projection, capture().log),
+    );
+    expect(run.pages.map((p) => p.action)).toEqual(["created"]);
+    expect(searches).toBe(2);
+    expect(waits).toEqual([2000]);
+  });
+});
+
+describe("guru publisher: project", () => {
+  async function pushed(config: Record<string, unknown>) {
+    const dir = await makeWorkspace();
+    const projection = await projectDocPackToAdf({ workspaceDir: dir });
+    const push = (extra: Record<string, unknown>) =>
+      createGuruPublisher(LOOPBACK).publish(makeCtx(dir, projection, capture().log, extra));
+    await push(config);
+    return { push, writes: server.writes };
+  }
+  const storedProject = () => parseManifestHtml(manifestCard().content, () => {}, "t").project;
+
+  it("refuses a collection that belongs to another project, before any write, forced or not", async () => {
+    const { push, writes } = await pushed({ project: "shop" });
+    const message =
+      'guru: this target belongs to project "shop", set config.project to "shop" or publish somewhere else';
+    for (const extra of [{ project: "admin" }, {}, { project: "admin", force: true }]) {
+      await expect(push(extra)).rejects.toThrow(message);
+    }
+    expect(server.writes).toBe(writes);
+    expect((await push({ project: "shop" })).pages.map((p) => p.action)).toEqual(["unchanged"]);
+    expect(server.writes).toBe(writes);
+  });
+
+  it("adopts a project on a manifest without one, with one write when nothing else changed", async () => {
+    const { push, writes } = await pushed({});
+    expect(storedProject()).toBeUndefined();
+    const run = await push({ project: "Shop & co <1>" });
+    expect(run.pages.map((p) => p.action)).toEqual(["unchanged"]);
+    expect(server.writes - writes).toBe(1);
+    expect(storedProject()).toBe("Shop & co <1>");
+  });
+
+  it("stops on a manifest whose project is not usable", async () => {
+    const dir = await makeWorkspace();
+    const projection = await projectDocPackToAdf({ workspaceDir: dir });
+    seedManifestCard(manifestToHtml({ ...emptyManifest(), project: " x " }));
+    await expect(
+      createGuruPublisher(LOOPBACK).publish(makeCtx(dir, projection, capture().log)),
+    ).rejects.toThrow(/has a project that is not valid/);
+    expect(server.writes).toBe(0);
+  });
+
+  it("parseConfig takes 1 to 100 characters on one line", () => {
+    const project = "p".repeat(100);
+    expect(parseConfig({ collection_id: "c", project }).project).toBe(project);
+    expect(parseConfig({ collection_id: "c" }).project).toBeUndefined();
+    for (const bad of ["", "p".repeat(101), "a\nb", " a", "a ", 7, null]) {
+      expect(() => parseConfig({ collection_id: "c", project: bad })).toThrow(/config\.project/);
+    }
   });
 });
 
@@ -787,7 +947,7 @@ describe("guru publisher: manifest card", () => {
     expect(run2.pages[0]!.action).toBe("updated");
     expect(run2.pages[0]!.id).toBe(run1.pages[0]!.id);
     expect(server.cards.size).toBe(2);
-    expect(server.writes - writes).toBe(4); // 2 images, the card, the manifest card
+    expect(server.writes - writes).toBe(5); // 2 images, the card, the manifest card twice
     expect(lines.filter((l) => l.includes("is not valid, redoing it"))).toHaveLength(3);
     expect(JSON.stringify(run2)).not.toContain("evil.example.com");
     expect(manifestCard().content).not.toContain("evil.example.com");
@@ -811,7 +971,7 @@ describe("guru publisher: manifest card", () => {
     const writes = server.writes;
     await createGuruPublisher(LOOPBACK).publish(makeCtx(dir, projection, log));
     expect(lines.filter((l) => l.includes("is not valid, redoing it"))).toHaveLength(2);
-    expect(server.writes - writes).toBe(4); // 2 images, the card, the manifest card
+    expect(server.writes - writes).toBe(5); // 2 images, the card, the manifest card twice
   });
 
   it("does not update a card outside the collection that the manifest points at", async () => {
@@ -836,7 +996,7 @@ describe("guru publisher: manifest card", () => {
     expect(run2.pages.map((p) => p.action)).toEqual(["created"]);
     expect(run2.pages[0]!.id).not.toBe("victim");
     expect(run2.pages[0]!.id).not.toBe(run1.pages[0]!.id);
-    expect(server.writes - writes).toBe(2); // the new card, the manifest card
+    expect(server.writes - writes).toBe(3); // the new card, the manifest card twice
     const victim = server.cards.get("victim")!;
     expect(victim.content).toBe("<p>not ours</p>");
     expect(victim.collection.id).toBe("other-collection");
@@ -1300,6 +1460,25 @@ describe("guru publisher: names, titles and log lines", () => {
       sectionsProjection([["checkout", "docsxai\nmanifest"]]),
       /section "checkout" is titled like the manifest card/,
     );
+  });
+
+  it("refuses a section name over 200 characters, and takes one of 200", async () => {
+    await refused(
+      sectionsProjection([["s".repeat(201), "Long"]]),
+      /^guru: section "s{80}\.\.\." has a name over 200 characters, shorten it$/,
+    );
+    const dir = await makeWorkspace();
+    const fits = sectionsProjection([["s".repeat(200), "Long"]]);
+    const push = () => createGuruPublisher(LOOPBACK).publish(makeCtx(dir, fits, capture().log));
+    await push();
+    expect((await push()).pages.map((p) => p.action)).toEqual(["unchanged"]);
+  });
+
+  it("refuses a screenshot name over 200 characters before any request", async () => {
+    const projection = sectionsProjection([["checkout", "Checkout"]]);
+    const fileName = `${"x".repeat(200)}.png`;
+    projection.documents[0]!.attachments = [{ fileName, sourcePath: "x.png", sha256: "" }];
+    await refused(projection, /^guru: screenshot "x{80}\.\.\." has a name over 200 characters/);
   });
 
   it("refuses an image named .. before any request", async () => {

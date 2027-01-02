@@ -1,8 +1,9 @@
-// `http-basic`: connection-level auth: the browser context answers 401 challenges with the
-// role's credentials. Nothing to capture; the strategy emits `contextOptions.httpCredentials`
+// `http-basic`: connection-level auth: the browser context answers 401 challenges from the app's
+// origin with the role's credentials. Nothing to capture; the strategy emits `contextOptions.httpCredentials`
 // and an empty storageState.
 
 import {
+  appOriginOf,
   AuthStrategyConfigError,
   emptyStorageState,
   maskSecret,
@@ -14,18 +15,18 @@ import {
 export class HttpBasicStrategy implements AuthStrategy {
   readonly name = "http-basic" as const;
 
-  authenticate(ctx: AuthContext): Promise<AuthResult> {
+  // eslint-disable-next-line @typescript-eslint/require-await -- a config error has to reject, not throw
+  async authenticate(ctx: AuthContext): Promise<AuthResult> {
     const { username, password } = ctx.creds;
     if (!username || !password) {
-      return Promise.reject(
-        new AuthStrategyConfigError(
-          `http-basic: creds_env must map "username" (${maskSecret(username)}) and "password" (${maskSecret(password)})`,
-        ),
+      throw new AuthStrategyConfigError(
+        `http-basic: creds_env must map "username" (${maskSecret(username)}) and "password" (${maskSecret(password)})`,
       );
     }
-    return Promise.resolve({
+    const origin = appOriginOf(this.name, ctx.baseURL);
+    return {
       storageState: emptyStorageState(),
-      contextOptions: { httpCredentials: { username, password } },
-    });
+      contextOptions: { httpCredentials: { username, password, origin } },
+    };
   }
 }

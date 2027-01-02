@@ -3,8 +3,8 @@
 // query, file upload create and send), rejects any request that does not carry the expected bearer
 // token and the pinned Notion-Version, enforces the documented limits on an append (100 blocks,
 // 500 KB, 2000 characters per rich text item, 100 items per array, an image only from an uploaded
-// file), and counts every write so tests can assert "second push of unchanged content: zero
-// writes" against real HTTP traffic.
+// file), trashes what a deleted block contains along with it, and counts every write so tests can
+// assert "second push of unchanged content: zero writes" against real HTTP traffic.
 
 import { randomUUID } from "node:crypto";
 import * as http from "node:http";
@@ -12,7 +12,7 @@ import type { AddressInfo } from "node:net";
 
 export interface FakePage {
   id: string;
-  parent: { type: "page_id" | "database_id"; id: string };
+  parent: { type: "page_id" | "database_id" | "block_id"; id: string };
   title: string;
   archived: boolean;
   url: string;
@@ -56,10 +56,16 @@ export interface FakeNotion {
   appendSizes: number[];
   /** Children returned per list page. */
   listPageSize: number;
-  /** `METHOD /v1/path` -> number of 429 answers still to give. */
+  /** `METHOD /v1/path` -> number of `busyStatus` answers still to give. */
   rateLimited: Map<string, number>;
-  /** `Retry-After` of a 429; null sends none. */
+  /** 429 (rate limited) or 529 (overloaded). */
+  busyStatus: 429 | 529;
+  /** `Retry-After` of a 429 or 529; null sends none. */
   retryAfter: string | null;
+  /** `METHOD /v1/path` -> number of requests still to refuse with a 400. */
+  refused: Map<string, number>;
+  /** Appends still accepted; the ones after that get a 400. null accepts all. */
+  appendsLeft: number | null;
   /** When true, every request answers 500 with a body that echoes the token. */
   failEchoingSecrets: boolean;
   /** When set, every POST, PATCH and DELETE answers 307 with this `Location` and stores nothing. */
@@ -156,7 +162,10 @@ export async function startFakeNotion(
     appendSizes: [],
     listPageSize: 100,
     rateLimited: new Map(),
+    busyStatus: 429,
     retryAfter: "1",
+    refused: new Map(),
+    appendsLeft: null,
     failEchoingSecrets: false,
     redirectWritesTo: null,
     stall: [],
@@ -173,6 +182,19 @@ export async function startFakeNotion(
     url: p.url,
     parent: { type: p.parent.type, [p.parent.type]: p.parent.id },
   });
+
+  const hasChildren = (id: string): boolean =>
+    state.children(id).length > 0 ||
+    [...state.pages.values()].some((p) => p.parent.id === id && !p.archived);
+
+  /** Trashes a block or page with everything nested in it. */
+  const trash = (id: string): void => {
+    const target = state.blocks.get(id) ?? state.pages.get(id);
+    if (!target || target.archived) return;
+    target.archived = true;
+    for (const b of state.blocks.values()) if (b.parentId === id) trash(b.id);
+    for (const p of state.pages.values()) if (p.parent.id === id) trash(p.id);
+  };
 
   const server = http.createServer((req, res) => {
     void (async () => {
@@ -216,11 +238,20 @@ export async function startFakeNotion(
       if (limited > 0) {
         state.rateLimited.set(route, limited - 1);
         req.resume();
+        const status = state.busyStatus;
+        const code = status === 429 ? "rate_limited" : "service_overload";
         sendJson(
-          429,
-          { object: "error", status: 429, code: "rate_limited", message: "slow down" },
+          status,
+          { object: "error", status, code, message: "slow down" },
           state.retryAfter === null ? {} : { "retry-after": state.retryAfter },
         );
+        return;
+      }
+      const refusals = state.refused.get(route) ?? 0;
+      if (refusals > 0) {
+        state.refused.set(route, refusals - 1);
+        req.resume();
+        fail(400, "validation_error", "refused by the test");
         return;
       }
       if (isWrite && state.redirectWritesTo) {
@@ -310,10 +341,20 @@ export async function startFakeNotion(
       if (childrenRoute && method === "GET") {
         const nested = [...state.pages.values()]
           .filter((p) => p.parent.id === id && !p.archived)
-          .map((p) => ({ id: p.id, type: "child_page", child_page: { title: p.title } }));
+          .map((p) => ({
+            id: p.id,
+            type: "child_page",
+            has_children: hasChildren(p.id),
+            child_page: { title: p.title },
+          }));
         const all = [
           ...nested,
-          ...state.children(id!).map((b) => ({ id: b.id, type: b.type, [b.type]: b.body })),
+          ...state.children(id!).map((b) => ({
+            id: b.id,
+            type: b.type,
+            has_children: hasChildren(b.id),
+            [b.type]: b.body,
+          })),
         ];
         const from = Number(url.searchParams.get("start_cursor") ?? "0");
         const size = Math.min(
@@ -331,6 +372,11 @@ export async function startFakeNotion(
       }
       if (childrenRoute && method === "PATCH") {
         const children = body["children"];
+        if (state.appendsLeft !== null && state.appendsLeft-- <= 0) {
+          state.appendsLeft = 0;
+          fail(400, "validation_error", "refused by the test");
+          return;
+        }
         if (!state.pages.has(id!) && !state.blocks.has(id!)) {
           fail(404, "object_not_found", "Could not find block.");
           return;
@@ -384,8 +430,7 @@ export async function startFakeNotion(
           return;
         }
         state.writes++;
-        if (block) block.archived = true;
-        if (page) page.archived = true;
+        trash(id!);
         sendJson(200, { object: "block", id, archived: true });
         return;
       }

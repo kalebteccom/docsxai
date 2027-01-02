@@ -20,7 +20,7 @@ import {
   type VariantInfo,
 } from "./doc-pack.js";
 import { locatorRefName } from "./flow-file.js";
-import { FlowExecutionError, inferHaltCause } from "./flow-halt.js";
+import { FlowExecutionError, inferHaltCause, RedactionError } from "./flow-halt.js";
 import { pickCopy, variantDocDir } from "./flow-matrix.js";
 import { checkSuccess } from "./flow-success.js";
 import { applyWait } from "./flow-wait.js";
@@ -32,7 +32,7 @@ import { OBSTACLE_RADIUS, selectObstacles, type NearbyBoxes } from "./obstacles.
 
 /**
  * A redaction with its locator ref already resolved to a concrete selector. `selector` entries are
- * turned into bounding boxes by the driver at capture time (absent/zero-box selectors are skipped
+ * turned into the boxes of every visible match by the driver at capture time (a selector with none is skipped
  * with a stderr warning, never a halt); `region` rects are in CSS pixels and the driver scales
  * them to the screenshot's device-pixel space.
  */
@@ -116,7 +116,10 @@ export interface BrowserDriver {
    * without it, with a message naming the method; with it off, the method is never called.
    */
   nearbyBoxes?(selector: string, radius: number, timeoutMs?: number): Promise<NearbyBoxes | null>;
-  /** Capture a clean screenshot (no baked annotations), applying any `redactions` before it hits disk. */
+  /**
+   * Capture a clean screenshot (no baked annotations), applying any `redactions` before it hits disk.
+   * Throws {@link RedactionError}, writing nothing, when a redaction cannot be measured.
+   */
   screenshot(relPath: string, redactions?: ResolvedRedaction[]): Promise<void>;
 
   /**
@@ -152,7 +155,7 @@ export type ActionableState =
 // Errors
 // ---------------------------------------------------------------------------
 
-export { FlowExecutionError, inferHaltCause } from "./flow-halt.js";
+export { FlowExecutionError, inferHaltCause, RedactionError } from "./flow-halt.js";
 
 // ---------------------------------------------------------------------------
 // runFlow
@@ -418,8 +421,13 @@ export async function runFlow(
       // Halt shots can capture the same sensitive UI as step shots, same redactions apply.
       // With the redactions unresolved the shot would go out unmasked, so none is taken.
       const haltShotWanted = captureDocs && redactionsResolved;
-      if (haltShotWanted) await driver.screenshot(haltShot, redactions).catch(() => undefined);
-      const suffix = haltShotWanted ? ` (halt screenshot: ${haltShot})` : "";
+      const haltShotTaken =
+        haltShotWanted &&
+        (await driver.screenshot(haltShot, redactions).then(
+          () => true,
+          () => false,
+        ));
+      const suffix = haltShotTaken ? ` (halt screenshot: ${haltShot})` : "";
       const raw = e instanceof Error ? e.message : String(e);
       const cause = inferHaltCause(raw);
       const causePrefix = cause ? `[${cause}] ` : "";
@@ -490,6 +498,14 @@ export async function runFlow(
           });
         }
       } catch (e) {
+        if (e instanceof RedactionError) {
+          throw new FlowExecutionError(
+            `${variantId ? `[variant ${variantId}] ` : ""}step "${step.id}": no screenshot taken: ${firstLine(e)}`,
+            step.id,
+            e,
+            variantId,
+          );
+        }
         process.stderr.write(
           `run: step "${step.id}": annotation capture skipped (${firstLine(e)})\n`,
         );

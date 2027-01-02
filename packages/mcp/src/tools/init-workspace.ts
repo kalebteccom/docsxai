@@ -68,7 +68,9 @@ export const initWorkspaceTool = defineTool({
         message,
         /is not empty/.test(message)
           ? "pick a fresh dir, or pass force: true to scaffold into this one (it overwrites .docsxai.json, auth/strategy.yaml, README.md and .gitignore)"
-          : "check the arguments and that the directory can be created, then retry",
+          : /has auth\/strategy\.yaml/.test(message)
+            ? "pick a fresh dir, or leave out auth to replace the descriptor"
+            : "check the arguments and that the directory can be created, then retry",
       );
     }
   },

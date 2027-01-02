@@ -38,9 +38,11 @@ export function emptyStorageState(): StorageState {
  * The session launcher passes these through to Playwright's `browser.newContext(...)`.
  */
 export interface AuthContextOptions {
-  httpCredentials?: { username: string; password: string };
+  httpCredentials?: { username: string; password: string; origin?: string };
   clientCertificates?: Array<Record<string, unknown>>;
   extraHTTPHeaders?: Record<string, string>;
+  /** Headers for requests to one origin only. */
+  originHeaders?: { origin: string; headers: Record<string, string> };
 }
 
 /** Result of authenticating a role: the captured session, plus an optional hard expiry the strategy knows. */
@@ -108,6 +110,17 @@ export function parseStrategyOptions<S extends z.ZodTypeAny>(
     throw new AuthStrategyConfigError(`strategy \`${strategy}\`: invalid options:\n${issues}`);
   }
   return r.data;
+}
+
+/** The origin of the app's base URL, which connection-level credentials are bound to. */
+export function appOriginOf(strategy: string, baseURL: string): string {
+  const url = URL.canParse(baseURL) ? new URL(baseURL) : undefined;
+  if (url?.protocol !== "http:" && url?.protocol !== "https:") {
+    throw new AuthStrategyConfigError(
+      `${strategy}: needs the app's http:// or https:// URL (app_url in .docsxai.json)`,
+    );
+  }
+  return url.origin;
 }
 
 /** Mask a secret for logs / error messages, the value itself must never surface. */

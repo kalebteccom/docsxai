@@ -17,6 +17,7 @@ import {
 } from "./backend-client-contracts.js";
 import { BLOB_TIMEOUT_MS, readJsonBody, requestLimits } from "./backend-client-fetch.js";
 import { resolveBackendToken } from "./backend-client-token.js";
+import { redactUrlsIn } from "./cli-messages.js";
 
 const MAX_ERROR_BODY_BYTES = 16 * 1024;
 
@@ -300,6 +301,9 @@ export async function recordRunHistory(opts: {
     });
     return { recorded: true };
   } catch (e) {
-    return { recorded: false, warning: `failed to record run history: ${(e as Error).message}` };
+    return {
+      recorded: false,
+      warning: `failed to record run history: ${redactUrlsIn((e as Error).message)}`,
+    };
   }
 }

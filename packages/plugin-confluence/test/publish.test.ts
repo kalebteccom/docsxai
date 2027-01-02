@@ -25,7 +25,11 @@ import {
   MAX_RESPONSE_BYTES,
   readBoundedText,
 } from "../src/confluence-client.js";
-import { createConfluencePublisher } from "../src/publisher.js";
+import {
+  CONTENT_SHA_PROPERTY,
+  createConfluencePublisher,
+  PENDING_CONTENT_SHA,
+} from "../src/publisher.js";
 import { readRegularFile } from "../src/read-file.js";
 import { type FakeConfluence, startFakeConfluence } from "./fake-confluence.js";
 
@@ -198,7 +202,7 @@ describe("confluence publisher, idempotency (fake server)", () => {
       ["checkout", "updated"],
       ["login", "unchanged"],
     ]);
-    expect(server.totalMutations() - baseline).toBe(2); // 1 page update + 1 property bump
+    expect(server.totalMutations() - baseline).toBe(3); // the pending marker, 1 page update, the new sha
     expect(server.counts.attachmentUploads).toBe(2); // unchanged since run 1 (2 flows × 1 png)
 
     // And the mutated projection is itself stable on the next publish.
@@ -311,6 +315,69 @@ describe("confluence publisher, partial failure", () => {
     const rerun = await publisher.publish(makeCtx(dir, projection, { project: pageId }));
     expect(rerun.pages.map((p) => p.action)).toEqual(["unchanged"]);
     expect(server.totalMutations()).toBe(mutations);
+  });
+});
+
+describe("confluence publisher, interrupted updates and manual edits", () => {
+  /** Publishes pack A, then returns it with a changed pack B and the state of the one page. */
+  async function publishedPair() {
+    const dir = await makeWorkspace();
+    const publisher = createConfluencePublisher(LOOPBACK);
+    const packA = await projectDocPackToAdf({ workspaceDir: dir });
+    const run = await publisher.publish(makeCtx(dir, packA));
+    await fs.writeFile(path.join(dir, "docs", "checkout", "step-1.md"), "Copy of B.\n", "utf8");
+    const packB = await projectDocPackToAdf({ workspaceDir: dir });
+    const pageId = run.pages[0]!.id;
+    const publish = (pack: AdfProjection) =>
+      publisher.publish(makeCtx(dir, pack, { project: pageId }));
+    const property = () =>
+      [...server.properties.get(pageId)!.values()].find((p) => p.key === CONTENT_SHA_PROPERTY)!;
+    return { packA, packB, publish, property, page: server.pages.get(pageId)! };
+  }
+
+  it("publishes the first pack again after an update whose last property write failed", async () => {
+    const { packA, packB, publish, property, page } = await publishedPair();
+    let propertyWrites = 0;
+    server.intercept = (request) =>
+      /^PUT .*\/properties\//.test(request) && ++propertyWrites === 2 ? { status: 500 } : undefined;
+    await expect(publish(packB)).rejects.toThrow(/HTTP 500/);
+    expect(page.bodyValue).toContain("Copy of B.");
+    expect(property().value).toBe(PENDING_CONTENT_SHA);
+
+    server.intercept = null;
+    const baseline = server.totalMutations();
+    const again = await publish(packA);
+    expect(again.pages.map((p) => p.action)).toEqual(["updated"]);
+    expect(page.bodyValue).not.toContain("Copy of B.");
+    expect(server.totalMutations() - baseline).toBe(2); // already pending: the page and the sha
+    expect((await publish(packA)).pages.map((p) => p.action)).toEqual(["unchanged"]);
+  });
+
+  it("changes nothing on the page when the pending marker cannot be written", async () => {
+    const { packA, packB, publish, page } = await publishedPair();
+    const version = page.version.number;
+    server.intercept = (request) =>
+      /^PUT .*\/properties\//.test(request) ? { status: 500 } : undefined;
+    await expect(publish(packB)).rejects.toThrow(/HTTP 500/);
+    expect(page.version.number).toBe(version);
+    server.intercept = null;
+    expect((await publish(packA)).pages.map((p) => p.action)).toEqual(["unchanged"]);
+  });
+
+  it("keeps an edit made by hand while the pack is unchanged, for one read per page", async () => {
+    const { packA, publish, page } = await publishedPair();
+    page.version = { number: page.version.number + 1 };
+    page.bodyValue = "edited by hand";
+    const baseline = server.totalMutations();
+    const requests: string[] = [];
+    server.intercept = (request) => {
+      requests.push(request);
+      return undefined;
+    };
+    expect((await publish(packA)).pages.map((p) => p.action)).toEqual(["unchanged"]);
+    expect(page.bodyValue).toBe("edited by hand");
+    expect(server.totalMutations()).toBe(baseline);
+    expect(requests).toEqual([`GET /wiki/api/v2/pages/${page.id}/properties`]);
   });
 });
 
@@ -545,6 +612,30 @@ describe("ConfluenceClient encoding, pagination, and timeout", () => {
     } finally {
       globalThis.fetch = origFetch;
     }
+  });
+
+  it("retries a 429 after the wait Retry-After names", async () => {
+    const waits: number[] = [];
+    const client = new ConfluenceClient(server.baseUrl, EMAIL, TOKEN, (s) => s, {
+      ...LOOPBACK,
+      sleep: async (ms) => {
+        waits.push(ms);
+      },
+    });
+    const requests: string[] = [];
+    server.intercept = (request) => {
+      requests.push(request);
+      return requests.length === 1 ? { status: 429, headers: { "retry-after": "2" } } : undefined;
+    };
+    const page = await client.createPage({
+      spaceId: "777",
+      title: "Retried",
+      adf: { version: 1, type: "doc", content: [] },
+    });
+    expect(server.pages.get(page.id)!.title).toBe("Retried");
+    expect(requests).toEqual(["POST /wiki/api/v2/pages", "POST /wiki/api/v2/pages"]);
+    expect(waits).toEqual([2000]);
+    expect(server.counts.pageCreates).toBe(1);
   });
 
   it("follows _links.next pagination and refuses cross-origin, repeated, and runaway links", async () => {

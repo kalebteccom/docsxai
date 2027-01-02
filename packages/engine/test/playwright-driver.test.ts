@@ -10,7 +10,7 @@ import { existsSync, promises as fs } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { PNG } from "pngjs";
-import { chromium, type Page } from "playwright-core";
+import { chromium, errors, type Page } from "playwright-core";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { launchPlaywrightSession, PlaywrightDriver } from "../src/playwright-driver.js";
 
@@ -37,6 +37,137 @@ describe("PlaywrightDriver.screenshot, capture options (bug 3: mid-transition / 
       expect(calls).toHaveLength(1);
       expect(calls[0]).toMatchObject({ animations: "disabled", caret: "hide" });
       expect(String(calls[0]!.path)).toMatch(/docs\/f\/screenshots\/s\.png$/);
+    } finally {
+      await fs.rm(tmp, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("PlaywrightDriver.screenshot, selector redactions", () => {
+  const box = (x: number) => ({ x, y: 0, width: 2, height: 2 });
+  const white = () => {
+    const png = new PNG({ width: 20, height: 4 });
+    png.data.fill(255);
+    return PNG.sync.write(png);
+  };
+  /**
+   * A page whose visible matches of any selector measure as `boxes`; `null` when none shows up.
+   * `broken` makes the wait or the measuring fail for another reason than time; `slow` lets the
+   * wait run out although there are matches.
+   */
+  function pageWith(
+    boxes: Array<ReturnType<typeof box>> | null,
+    calls: string[],
+    broken?: "wait" | "measure" | "slow",
+  ): Page {
+    const visible = {
+      first: () => ({
+        waitFor: async (opts: { state: string; timeout: number }) => {
+          calls.push(`wait ${opts.state} ${opts.timeout}`);
+          if (broken === "wait") throw new Error("selector does not parse\nCall log:");
+          if (!boxes || broken === "slow") throw new errors.TimeoutError("timeout");
+        },
+      }),
+      evaluateAll: async () => {
+        calls.push("measure");
+        if (broken === "measure") throw new Error("page went away");
+        return boxes ?? [];
+      },
+    };
+    return {
+      locator: (selector: string) => ({
+        filter: (opts: { visible: boolean }) => {
+          calls.push(`${selector} visible=${opts.visible}`);
+          return visible;
+        },
+      }),
+      evaluate: async () => {
+        throw new Error("page went away");
+      },
+      screenshot: async () => {
+        calls.push("screenshot");
+        return white();
+      },
+    } as unknown as Page;
+  }
+  async function shoot(page: Page): Promise<number[]> {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "docsxai-redact-all-"));
+    try {
+      await new PlaywrightDriver(page, tmp).screenshot("s.png", [
+        { selector: ".secret", style: "box" },
+      ]);
+      const png = PNG.sync.read(await fs.readFile(path.join(tmp, "s.png")));
+      // The columns of the first row that are black.
+      return Array.from({ length: png.width }, (_, x) => x).filter((x) => png.data[x * 4] === 0);
+    } finally {
+      await fs.rm(tmp, { recursive: true, force: true });
+    }
+  }
+
+  it("masks every visible match, measured in one call before the screenshot", async () => {
+    const calls: string[] = [];
+    expect(await shoot(pageWith([box(0), box(6), box(12)], calls))).toEqual([0, 1, 6, 7, 12, 13]);
+    expect(calls).toEqual([".secret visible=true", "wait visible 1000", "measure", "screenshot"]);
+  });
+
+  it("warns and still takes the screenshot when nothing visible matches", async () => {
+    const calls: string[] = [];
+    let err = "";
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation((chunk: unknown) => {
+      err += String(chunk);
+      return true;
+    });
+    try {
+      expect(await shoot(pageWith(null, calls))).toEqual([]);
+    } finally {
+      stderr.mockRestore();
+    }
+    expect(err).toContain("redaction selector .secret has no visible box");
+    expect(calls.at(-1)).toBe("screenshot");
+  });
+
+  it("masks the matches of a page that was too busy for the wait", async () => {
+    const calls: string[] = [];
+    expect(await shoot(pageWith([box(0), box(6)], calls, "slow"))).toEqual([0, 1, 6, 7]);
+    expect(calls.slice(-3)).toEqual(["wait visible 1000", "measure", "screenshot"]);
+  });
+
+  it("writes no screenshot when a region cannot be placed", async () => {
+    const calls: string[] = [];
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "docsxai-redact-region-"));
+    try {
+      const region = { x: 0, y: 0, width: 2, height: 2 };
+      await expect(
+        new PlaywrightDriver(pageWith([], calls), tmp).screenshot("s.png", [
+          { region, style: "box" },
+        ]),
+      ).rejects.toMatchObject({
+        name: "RedactionError",
+        message: "cannot measure the page for a redaction region: page went away",
+      });
+      expect(calls).toEqual([]);
+      expect(await fs.readdir(tmp)).toEqual([]);
+    } finally {
+      await fs.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    ["wait", "selector does not parse"],
+    ["measure", "page went away"],
+  ] as const)("writes no screenshot when the %s fails", async (broken, reason) => {
+    const calls: string[] = [];
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "docsxai-redact-fail-"));
+    try {
+      const driver = new PlaywrightDriver(pageWith([box(0)], calls, broken), tmp);
+      await expect(
+        driver.screenshot("s.png", [{ selector: ".secret", style: "box" }]),
+      ).rejects.toMatchObject({
+        name: "RedactionError",
+        message: `cannot measure redaction selector .secret: ${reason}`,
+      });
+      expect(calls).not.toContain("screenshot");
+      expect(await fs.readdir(tmp)).toEqual([]);
     } finally {
       await fs.rm(tmp, { recursive: true, force: true });
     }

@@ -3,11 +3,12 @@
 // Guru has no per-card field the public API documents for arbitrary data, and a tag needs a
 // tag category and an id before a card can carry it. So the plugin keeps one manifest card, titled
 // `docsxai manifest`, in the target collection. Its body is a single `<pre>` block with compact
-// JSON: the card id and content hash of every page, and the hash and Guru-hosted URL of every
-// uploaded image. Anything read back from Guru is validated before it is trusted.
+// JSON: the card id and content hash of every page, the hash and Guru-hosted URL of every
+// uploaded image, and the project the collection belongs to when one is set. Anything read back
+// from Guru is validated before it is trusted.
 
 import { ID_PATTERN, isAttachmentUrl } from "./guru-client.js";
-import { escapeHtml } from "./adf-html.js";
+import { escapeHtml, quoted, singleLine } from "./adf-html.js";
 
 export const MANIFEST_SCHEMA = "docsxai/guru-manifest@1";
 export const MANIFEST_TITLE = "docsxai manifest";
@@ -21,6 +22,7 @@ const SLUG = /^[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*$/;
 
 export interface PageEntry {
   cardId: string;
+  /** Hash of the card as published, or "" while it has to be written again. */
   sha256: string;
   url?: string;
 }
@@ -33,6 +35,8 @@ export interface ImageEntry {
 
 export interface Manifest {
   schema: typeof MANIFEST_SCHEMA;
+  /** `config.project` of the pack that owns the collection. */
+  project?: string;
   pages: Record<string, PageEntry>;
   images: Record<string, ImageEntry>;
 }
@@ -71,19 +75,47 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function validKey(key: string): boolean {
+/** True for a name the manifest can hold as a key: 1 to 200 characters of `[A-Za-z0-9._-]`, not all dots. */
+export function validKey(key: string): boolean {
   return KEY.test(key) && !/^\.+$/.test(key);
+}
+
+/** True for a usable `project`: 1 to 100 characters on one line, with no space at either end. */
+export function isProjectName(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length > 0 &&
+    value.length <= 100 &&
+    singleLine(value).trim() === value
+  );
+}
+
+/**
+ * Checks the manifest's project against the config's and throws when the collection belongs to
+ * another one. A manifest without a project takes the config's; true when that changed it.
+ */
+export function claimProject(manifest: Manifest, project: string | undefined): boolean {
+  const owner = manifest.project;
+  if (owner === project) return false;
+  if (owner !== undefined) {
+    throw new Error(
+      `guru: this target belongs to project ${quoted(owner)}, set config.project to ${quoted(owner)} or publish somewhere else`,
+    );
+  }
+  manifest.project = project!;
+  return true;
 }
 
 /**
  * A page entry keeps its card id whenever that is usable, so a damaged hash or URL costs one
- * in-place update and never a second card. `ok` is false when anything was repaired.
+ * in-place update and never a second card. An empty hash is valid and means the same: write the
+ * card again. `ok` is false when anything was repaired.
  */
 function validPage(value: unknown): { entry: PageEntry; ok: boolean } | null {
   if (!isObject(value)) return null;
   const { cardId, sha256, url } = value;
   if (typeof cardId !== "string" || !ID_PATTERN.test(cardId)) return null;
-  const goodSha = typeof sha256 === "string" && SHA256_HEX.test(sha256);
+  const goodSha = typeof sha256 === "string" && (sha256 === "" || SHA256_HEX.test(sha256));
   return {
     entry: {
       cardId,
@@ -110,6 +142,7 @@ function sorted<T>(map: Record<string, T>): Record<string, T> {
 export function manifestToHtml(manifest: Manifest): string {
   const json = JSON.stringify({
     schema: manifest.schema,
+    ...(manifest.project !== undefined ? { project: manifest.project } : {}),
     pages: sorted(manifest.pages),
     images: sorted(manifest.images),
   });
@@ -162,6 +195,13 @@ export function parseManifestHtml(
   const imageMap = parsed["images"];
   if (!isObject(pageMap) || !isObject(imageMap)) throw notManifest();
   const manifest = emptyManifest();
+  const project = parsed["project"];
+  if (project !== undefined) {
+    if (!isProjectName(project)) {
+      throw new Error(`guru: ${where} has a project that is not valid, correct or remove it`);
+    }
+    manifest.project = project;
+  }
   let dropped = 0;
   const take = <T>(
     source: Record<string, unknown>,

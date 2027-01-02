@@ -11,6 +11,7 @@
 // signalling lives at the MCP/skill layer. This module covers only the part that's deterministic.
 
 import { promises as fs } from "node:fs";
+import { writeFileAtomic } from "./atomic-write.js";
 import { FlowName, type FlowFile } from "./doc-pack.js";
 import { FlowFileError, parseFlowFile, serializeFlowFile } from "./flow-file.js";
 import { initStyleIfAbsent } from "./style.js";
@@ -20,8 +21,11 @@ export class CalibrateError extends Error {
   constructor(
     message: string,
     readonly cause?: unknown,
-    /** `"name-flag"` when the `--name` the operator passed is the problem, so the fix is not in the guide. */
-    readonly field?: "name-flag",
+    /**
+     * What to change when it is not the guide: `"name-flag"` for the `--name` the operator passed,
+     * `"exists"` for a flow file that is already there.
+     */
+    readonly field?: "name-flag" | "exists",
   ) {
     super(message);
     this.name = "CalibrateError";
@@ -78,6 +82,8 @@ export interface CalibrateOptions {
   fromSource?: string;
   /** Override the flow name (default: the flow-file's `name`). */
   flowName?: string;
+  /** Replace an existing flow file whose content differs. Without it that is a {@link CalibrateError}. */
+  force?: boolean;
 }
 
 export interface CalibrateResult {
@@ -90,7 +96,20 @@ export interface CalibrateResult {
   wroteStyle: boolean;
 }
 
-/** Run the deterministic calibration step: extract the flow-file from a structured guide, write it + a default style. */
+/** The text of `file`, or `null` when there is none. */
+async function readIfThere(file: string): Promise<string | null> {
+  try {
+    return await fs.readFile(file, "utf8");
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw e;
+  }
+}
+
+/**
+ * Run the deterministic calibration step: extract the flow-file from a structured guide, write it + a
+ * default style. An existing flow file with other content is only replaced with `force`.
+ */
 export async function calibrate(opts: CalibrateOptions): Promise<CalibrateResult> {
   const flow = extractFlowFile(opts.fromText, opts.fromSource ?? "<flow-guide>");
   const name = opts.flowName ?? flow.name;
@@ -110,7 +129,16 @@ export async function calibrate(opts: CalibrateOptions): Promise<CalibrateResult
     "flows",
     `${name}.flow.yaml`,
   );
-  await fs.writeFile(flowFilePath, serializeFlowFile(flow), "utf8");
+  const content = serializeFlowFile(flow);
+  const existing = await readIfThere(flowFilePath);
+  if (existing !== null && existing !== content && !opts.force) {
+    throw new CalibrateError(
+      `${flowFilePath} already exists with different content, so it was left as it is`,
+      undefined,
+      "exists",
+    );
+  }
+  if (existing !== content) await writeFileAtomic(flowFilePath, content, "utf8");
 
   const { paths, created } = await initStyleIfAbsent(opts.workspaceDir);
   return { flow, flowFilePath, stylePath: paths.yamlPath, wroteStyle: created };

@@ -11,6 +11,7 @@ import { promises as fs, type Dirent } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { stringify as stringifyYaml } from "yaml";
+import { isWithin, physicalPath } from "./physical-path.js";
 import { SAMPLE_FLOW, SAMPLE_FLOW_PATH, workspaceReadme } from "./workspace-templates.js";
 
 export const WORKSPACE_CONFIG_FILE = ".docsxai.json";
@@ -27,10 +28,7 @@ export class WorkspacePathEscapeError extends Error {
 }
 
 function assertContained(root: string, candidate: string): void {
-  // Prefix check on a path-separator boundary: `/ws/docs-evil` must not pass for root `/ws/docs`.
-  if (candidate !== root && !candidate.startsWith(root + path.sep)) {
-    throw new WorkspacePathEscapeError(root, candidate);
-  }
+  if (!isWithin(root, candidate)) throw new WorkspacePathEscapeError(root, candidate);
 }
 
 /** Resolve path segments against a workspace root, guaranteeing containment. */
@@ -41,37 +39,22 @@ export function resolveWorkspacePath(workspaceDir: string, ...segments: string[]
   return resolved;
 }
 
-/** Realpath of the deepest existing ancestor of `p`, with the non-existing suffix re-appended. */
-async function realpathDeepestExisting(p: string): Promise<string> {
-  let probe = p;
-  let suffix = "";
-  for (;;) {
-    try {
-      const real = await fs.realpath(probe);
-      return suffix ? path.join(real, suffix) : real;
-    } catch {
-      const parent = path.dirname(probe);
-      if (parent === probe) return p; // not even the filesystem root resolves, give up lexically
-      suffix = suffix ? path.join(path.basename(probe), suffix) : path.basename(probe);
-      probe = parent;
-    }
-  }
-}
-
 /**
  * Like {@link resolveWorkspacePath}, but additionally defends against symlink escape: the deepest
  * existing ancestor of the resolved path is realpath'd and containment re-verified against the
  * realpath'd workspace root. Use before writing to a path whose segments are user-influenced
- * (flow names, step ids, role names), a symlink inside the workspace pointing outside must throw.
+ * (flow names, step ids, role names), a symlink inside the workspace pointing outside must throw,
+ * whether or not its target exists. A symlink that never resolves throws too.
  */
 export async function resolveWorkspacePathReal(
   workspaceDir: string,
   ...segments: string[]
 ): Promise<string> {
   const resolved = resolveWorkspacePath(workspaceDir, ...segments);
-  const rootReal = await realpathDeepestExisting(path.resolve(workspaceDir));
-  const resolvedReal = await realpathDeepestExisting(resolved);
-  assertContained(rootReal, resolvedReal);
+  const root = path.resolve(workspaceDir);
+  const resolvedReal = await physicalPath(resolved);
+  if (resolvedReal === null) throw new WorkspacePathEscapeError(root, resolved);
+  assertContained((await physicalPath(root)) ?? root, resolvedReal);
   return resolved;
 }
 
@@ -302,6 +285,13 @@ export async function initWorkspace(opts: InitWorkspaceOptions): Promise<InitWor
   const ttl = opts.ttl ?? "1h";
   const trigger = opts.captureTrigger ?? "console";
   const auth = opts.auth ?? "manual-capture";
+  // `none` writes no descriptor, so one that is already here would go on signing in to the new app URL.
+  const descriptorPath = resolveWorkspacePath(dir, "auth", "strategy.yaml");
+  if (auth === "none" && (await fs.lstat(descriptorPath).catch(() => null))) {
+    throw new Error(
+      `init: ${dir} has auth/strategy.yaml; remove it, or pick manual-capture to replace it`,
+    );
+  }
 
   const created: string[] = [];
   for (const sub of ["flows", "docs", "auth", ".auth", ".viewer"]) {
@@ -315,19 +305,7 @@ export async function initWorkspace(opts: InitWorkspaceOptions): Promise<InitWor
   await fs.writeFile(resolveWorkspacePath(dir, ".gitignore"), ".auth/\n.viewer/\n", "utf8");
   created.push(".gitignore");
 
-  const cfg: WorkspaceConfig = {
-    schema: "docsxai/workspace@1",
-    ...(opts.appUrl ? { app_url: opts.appUrl } : {}),
-    ...(opts.ignoreHttpsErrors ? { ignore_https_errors: true } : {}),
-    created_at: new Date().toISOString(),
-  };
-  await fs.writeFile(
-    resolveWorkspacePath(dir, WORKSPACE_CONFIG_FILE),
-    JSON.stringify(cfg, null, 2) + "\n",
-    "utf8",
-  );
-  created.push(WORKSPACE_CONFIG_FILE);
-
+  // Before the config: when this write fails, an existing workspace keeps its app URL.
   if (auth === "manual-capture") {
     const descriptor = {
       schema: "docsxai/auth-strategy@1",
@@ -345,13 +323,22 @@ export async function initWorkspace(opts: InitWorkspaceOptions): Promise<InitWor
         },
       },
     };
-    await fs.writeFile(
-      resolveWorkspacePath(dir, "auth", "strategy.yaml"),
-      stringifyYaml(descriptor, { lineWidth: 100 }),
-      "utf8",
-    );
-    created.push("auth/strategy.yaml");
+    await fs.writeFile(descriptorPath, stringifyYaml(descriptor, { lineWidth: 100 }), "utf8");
   }
+
+  const cfg: WorkspaceConfig = {
+    schema: "docsxai/workspace@1",
+    ...(opts.appUrl ? { app_url: opts.appUrl } : {}),
+    ...(opts.ignoreHttpsErrors ? { ignore_https_errors: true } : {}),
+    created_at: new Date().toISOString(),
+  };
+  await fs.writeFile(
+    resolveWorkspacePath(dir, WORKSPACE_CONFIG_FILE),
+    JSON.stringify(cfg, null, 2) + "\n",
+    "utf8",
+  );
+  created.push(WORKSPACE_CONFIG_FILE);
+  if (auth === "manual-capture") created.push("auth/strategy.yaml");
 
   await fs.writeFile(resolveWorkspacePath(dir, SAMPLE_FLOW_PATH), SAMPLE_FLOW, "utf8");
   created.push(SAMPLE_FLOW_PATH);

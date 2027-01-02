@@ -7,13 +7,7 @@
 
 import { promises as fs } from "node:fs";
 import * as path from "node:path";
-import {
-  cachedSessionIsCorrupt,
-  parseAuthStrategyFile,
-  resolveStateCache,
-  storageStateFileName,
-  type StorageState,
-} from "./auth.js";
+import { cachedSessionIsCorrupt, parseAuthStrategyFile, storageStateFileName } from "./auth.js";
 import { calibrate, CalibrateError } from "./calibrate.js";
 import { type FlowFile } from "./doc-pack.js";
 import {
@@ -26,6 +20,7 @@ import { type FlowVariant } from "./flow-matrix.js";
 import { assertNoCaseCollision } from "./flow-name-rules.js";
 import { recordRunHistory } from "./backend-client.js";
 import { resolveDeviceScaleFactor } from "./device-scale-factor.js";
+import { resolveRunAuth, type RunAuth } from "./run-auth.js";
 import { runFlowsInSessions } from "./run-flows.js";
 import { loadWorkspaceConfig, resolveWorkspacePath } from "./workspace.js";
 import {
@@ -43,9 +38,12 @@ import { describeFsError, shellQuote, usageError, withNext } from "./cli-message
 import { findStaleVariants, formatStaleVariants } from "./variant-staleness.js";
 import { reportRun } from "./cli-run-summary.js";
 import { warnStaleMatrixOutputs } from "./cli-run-stale.js";
-import { warnUnusableConfig } from "./cli-backend-errors.js";
+import { explainAuthFailure, warnUnusableConfig } from "./cli-backend-errors.js";
 
-async function loadAuthStorageState(projectDir: string): Promise<StorageState | undefined> {
+async function loadRunAuth(
+  projectDir: string,
+  baseURL: string | undefined,
+): Promise<RunAuth | undefined> {
   const descriptorPath = resolveWorkspacePath(projectDir, "auth", "strategy.yaml");
   let text: string;
   try {
@@ -55,17 +53,22 @@ async function loadAuthStorageState(projectDir: string): Promise<StorageState | 
   }
   const descriptor = parseAuthStrategyFile(text, descriptorPath);
   const role = descriptor.default_role;
-  const cache = await resolveStateCache(descriptor.roles[role]!, projectDir);
-  const state = await cache.load(role);
-  if (!state) {
-    throw new Error(
-      withNext(
-        `auth/strategy.yaml configures role "${role}" but there is no valid cached session at ${path.join(projectDir, ".auth", storageStateFileName(role))} (${(await cachedSessionIsCorrupt(resolveWorkspacePath(projectDir, ".auth"), role)) ? "the file is corrupt" : "missing or expired"})`,
-        `docsxai capture-auth ${shellQuote(projectDir)}`,
-      ),
-    );
-  }
-  return state;
+  const roleAuth = descriptor.roles[role]!;
+  const auth = await resolveRunAuth({ workspaceDir: projectDir, role, roleAuth, baseURL });
+  if (auth) return auth;
+  const corrupt =
+    roleAuth.cache.store !== "backend" &&
+    (await cachedSessionIsCorrupt(resolveWorkspacePath(projectDir, ".auth"), role));
+  const where =
+    roleAuth.cache.store === "backend"
+      ? "on the backend"
+      : `at ${path.join(projectDir, ".auth", storageStateFileName(role))}`;
+  throw new Error(
+    withNext(
+      `auth/strategy.yaml configures role "${role}" but there is no valid cached session ${where} (${corrupt ? "the file is corrupt" : "missing or expired"})`,
+      `docsxai capture-auth ${shellQuote(projectDir)}`,
+    ),
+  );
 }
 
 /** The flags of `run` that take a value; one given bare is a usage error, not a flag to ignore. */
@@ -272,11 +275,12 @@ export async function cmdRun(args: string[]): Promise<number> {
   }
 
   // An attached browser (--cdp) owns its own login; the cached session is not loaded over it.
-  let storageState: StorageState | undefined;
+  let auth: RunAuth | undefined;
   try {
-    storageState = cdpEndpoint ? undefined : await loadAuthStorageState(projectDir);
+    auth = cdpEndpoint ? undefined : await loadRunAuth(projectDir, baseURL);
   } catch (e) {
-    process.stderr.write(`run: ${describeFsError(e) ?? (e as Error).message}\n`);
+    const text = describeFsError(e) ?? explainAuthFailure(e, wsCfg?.backend_url, projectDir);
+    process.stderr.write(`run: ${text}\n`);
     return 1;
   }
 
@@ -296,7 +300,8 @@ export async function cmdRun(args: string[]): Promise<number> {
     projectDir,
     flows,
     variant: onlyVariant,
-    storageState,
+    storageState: auth?.storageState,
+    contextOptions: auth?.contextOptions,
     baseURL,
     headed,
     ignoreHTTPSErrors,
@@ -383,6 +388,7 @@ export async function cmdAddFlow(args: string[]): Promise<number> {
       fromText: text,
       fromSource: from,
       ...(flowName ? { flowName } : {}),
+      force: flags.get("force") === true,
     });
     process.stdout.write(`add-flow: wrote ${r.flowFilePath}  (${r.flow.steps.length} steps)\n`);
     if (r.wroteStyle) process.stdout.write(`add-flow: wrote default ${r.stylePath}\n`);
@@ -392,10 +398,14 @@ export async function cmdAddFlow(args: string[]): Promise<number> {
     return 0;
   } catch (e) {
     const rerun = `docsxai add-flow ${shellQuote(workspaceDir)} --from ${shellQuote(from)}`;
+    const named = flowName ? `${rerun} --name ${shellQuote(flowName)}` : rerun;
+    const field = e instanceof CalibrateError ? e.field : undefined;
     const next =
-      e instanceof CalibrateError && e.field === "name-flag"
+      field === "name-flag"
         ? `${rerun} --name <flow>`
-        : `fix ${shellQuote(from)}, then ${rerun}`;
+        : field === "exists"
+          ? `${named} --force  (replaces the file), or ${rerun} --name <other-flow>`
+          : `fix ${shellQuote(from)}, then ${rerun}`;
     process.stderr.write(`add-flow: ${withNext((e as Error).message, next)}\n`);
     return 1;
   }

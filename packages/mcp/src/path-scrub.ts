@@ -21,6 +21,7 @@ const TEXT_KEYS = new Set([
   "output",
   "pluginRuleWarning",
   "statusReason",
+  "warnings",
   "haltCause",
   "message",
   "suggestion",

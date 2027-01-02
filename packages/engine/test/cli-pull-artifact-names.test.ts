@@ -24,6 +24,7 @@ beforeAll(async () => {
         JSON.stringify({
           id: "r1",
           kind: "run",
+          finalized: true,
           author: "a",
           artifacts: ["flows", "../../../../v1/workspaces", "locators"],
         }),

@@ -1,6 +1,6 @@
 # Bump check
 
-Dependabot PRs for `astro`, `@astrojs/starlight` and `playwright-core` are held on purpose. The viewer's emitted sites pin exact astro and starlight versions, and screenshots are byte-identical only for one Chromium build. The normal gate runs neither check: its container has no Chromium and does not build an emitted site.
+Dependabot PRs for `astro`, `@astrojs/starlight` and `playwright-core` are held on purpose. The viewer's emitted sites pin exact astro and starlight versions, and screenshots are byte-identical only for one Chromium build. The normal gate (`ci.yaml`) runs neither check: its container has no Chromium and does not build an emitted site. `.woodpecker/browser-tests.yaml` runs the keystone suite on branches that change the engine, the viewer or the lockfile.
 
 `.woodpecker/bump-check.yaml` runs both on a bump branch. It is manual only, not a required check, names no secrets and publishes nothing.
 

@@ -100,6 +100,34 @@ function run(
 const halt = (step: string) => new FlowExecutionError(`step "${step}" failed`, step);
 
 describe("--concurrency worker pool", () => {
+  it("gives every session the login, and an attached browser none", async () => {
+    const storageState = { cookies: [], origins: [] };
+    const contextOptions = {
+      originHeaders: { origin: "https://app.test", headers: { Authorization: "Bearer t" } },
+    };
+    const flow = (name: string) =>
+      ({ name, steps: [], locators: {}, environment: { locale: name } }) as unknown as FlowFile;
+    const opts = {
+      projectDir: ws,
+      outputRoot: ws,
+      flows: [flow("a"), flow("b")],
+      storageState,
+      contextOptions,
+      headed: false,
+      ignoreHTTPSErrors: false,
+      pause: false,
+      obstacles: false,
+      concurrency: 1,
+      progress: () => undefined,
+    };
+    await runFlowsInSessions(opts);
+    expect(fake.sessionOpts).toHaveLength(2);
+    for (const o of fake.sessionOpts) expect(o).toMatchObject({ storageState, contextOptions });
+    fake.sessionOpts = [];
+    await runFlowsInSessions({ ...opts, cdpEndpoint: "http://127.0.0.1:9222" });
+    for (const o of fake.sessionOpts) expect(o).not.toHaveProperty("contextOptions");
+  });
+
   it("reports every flow when one halts", async () => {
     fake.plan = { b: { halt: halt("s2") } };
     const r = await run(["a", "b", "c", "d"], 2);

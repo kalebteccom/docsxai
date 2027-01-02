@@ -23,6 +23,7 @@ import { projectDocPackToAdf, type AdfExportMode } from "./export/adf.js";
 import { exportWorkspaceFlowsAsPlaywrightTests } from "./export/playwright-test.js";
 import { writeFileAtomic } from "./atomic-write.js";
 import { swapBaseline } from "./baseline-swap.js";
+import { holdsOnlyBaseline, overlapsWorkspace, writeBaselineMarker } from "./baseline-target.js";
 import { runViewerBin } from "./viewer-bin.js";
 import { openInBrowser } from "./open-in-browser.js";
 import { ZipError, zipDocPack } from "./zip.js";
@@ -331,14 +332,12 @@ export async function cmdBaseline(args: string[]): Promise<number> {
   const bare = flagMissingValue(flags, ["out"]);
   if (bare) return usageError("baseline", `--${bare} needs a value`);
   const outFlag = flags.get("out");
-  const outDir =
-    typeof outFlag === "string"
-      ? path.resolve(outFlag)
-      : resolveWorkspacePath(projectDir, ".baseline");
-  if (outDir === path.resolve(projectDir)) {
+  const ownDir = resolveWorkspacePath(projectDir, ".baseline");
+  const outDir = typeof outFlag === "string" ? path.resolve(outFlag) : ownDir;
+  if (await overlapsWorkspace(outDir, projectDir)) {
     return usageError(
       "baseline",
-      "--out cannot be the workspace itself: a refresh clears <out>/flows and <out>/docs first",
+      `${typeof outFlag === "string" ? "--out" : outDir} cannot be the workspace itself, a directory above it, or inside its flows/ or docs/: a refresh replaces <out>/flows and <out>/docs`,
     );
   }
   const problem = await workspaceDirProblem(projectDir);
@@ -350,6 +349,14 @@ export async function cmdBaseline(args: string[]): Promise<number> {
   let stage = "";
   let backup = "";
   try {
+    if (outDir !== ownDir && !(await holdsOnlyBaseline(outDir))) {
+      const note = withNext(
+        `${outDir} has a flows/ or docs/ that is not from docsxai baseline, so nothing was replaced`,
+        `docsxai baseline ${shellQuote(projectDir)} --out <dir>  (an empty or another directory)`,
+      );
+      process.stderr.write(`baseline: ${note}\n`);
+      return 1;
+    }
     // Refresh = replace: a baseline is a derived snapshot, so the previous one is dropped whole
     // rather than merged (a stale leftover file would read as drift). The new snapshot is built
     // in a staging directory first and swapped in via a backup directory so a failure restores
@@ -392,6 +399,7 @@ export async function cmdBaseline(args: string[]): Promise<number> {
     await swapBaseline(outDir, stage, backup, (dest, kept) => {
       process.stderr.write(`baseline: could not restore ${dest}; the old copy is in ${kept}\n`);
     });
+    if (copied > 0) await writeBaselineMarker(outDir);
 
     process.stdout.write(
       `baseline: snapshotted ${copied} file${copied === 1 ? "" : "s"} to ${outDir}\n`,

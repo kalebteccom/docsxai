@@ -3,7 +3,6 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
-import type { WebhookConfig } from "../src/api.js";
 import { MemoryStore } from "../src/index.js";
 import { ENGINE_BIN_ENV, resolveEngineBin, SpawnRunner } from "../src/runner.js";
 import type { StrategyResult } from "../src/strategy.js";
@@ -19,12 +18,13 @@ steps:
 `;
 const FLOWS = { schema: "docsxai/flows@1", files: { "checkout.flow.yaml": CHECKOUT_FLOW } };
 
-function seed(config: Partial<WebhookConfig> = {}) {
+function seed(flows: unknown = FLOWS) {
   const store = new MemoryStore();
   const ws = store.createWorkspace("ws");
   const project = store.createProject(ws.id, "site");
   const rev = store.createRevision(ws.id, project.id, "run", "ci");
-  store.putArtifact(ws.id, project.id, rev.id, "flows", FLOWS);
+  store.putArtifact(ws.id, project.id, rev.id, "flows", flows);
+  store.finalizeRevision(ws.id, project.id, rev.id);
   const job: WebhookJob = {
     delivery_id: "d-1",
     event: "push",
@@ -38,7 +38,6 @@ function seed(config: Partial<WebhookConfig> = {}) {
       workspace_rev: "head",
       secret_env: "DOCSX_WEBHOOK_SECRET",
       enabled: true,
-      ...config,
     },
     payload: {},
   };
@@ -200,8 +199,12 @@ describe("SpawnRunner", () => {
       store,
       engineBin: FAKE_BIN,
       strategy: async () => {
-        await fs.promises.readFile("/srv/docsxai-private/config.json");
-        return { strategy: "fake", ok: true, detail: "unreachable" };
+        const e = await fs.promises
+          .readFile("/srv/docsxai-private/config.json")
+          .then(() => new Error("unreachable"))
+          .catch((err: unknown) => err as Error);
+        e.message += `\n${"x".repeat(2000)}end`;
+        throw e;
       },
     });
     try {
@@ -213,7 +216,10 @@ describe("SpawnRunner", () => {
     expect(history).toContain("strategy failed: ENOENT");
     expect(history).toContain("'[path]'");
     expect(history).not.toContain("/srv");
+    expect(history).not.toContain("\n");
+    expect(history.length).toBeLessThan(700);
     expect(logged).toContain("/srv/docsxai-private/config.json");
+    expect(logged).toContain("xend");
   });
 
   it("runs against a pinned (non-head) revision id", async () => {
@@ -245,8 +251,7 @@ describe("SpawnRunner", () => {
 
 describe("SpawnRunner run summary when the workspace cannot be laid out", () => {
   it("keeps the reason a stored payload was refused", async () => {
-    const { store, ws, project, rev, job } = seed();
-    store.putArtifact(ws.id, project.id, rev.id, "flows", {
+    const { store, ws, project, job } = seed({
       schema: "docsxai/flows@1",
       files: { "bad name.flow.yaml": CHECKOUT_FLOW },
     });

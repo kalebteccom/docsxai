@@ -30,6 +30,9 @@ export async function loadBackendTokenFile(workspaceDir: string): Promise<Backen
         access_token: parsed.access_token,
         refresh_token: parsed.refresh_token,
         expires_at: parsed.expires_at,
+        ...(typeof parsed.backend_origin === "string"
+          ? { backend_origin: parsed.backend_origin }
+          : {}),
       };
     }
     return null;
@@ -50,12 +53,28 @@ export async function saveBackendTokenFile(
   return target;
 }
 
+/** True when `stored` was issued by the backend at `baseUrl`. A file that names no backend matches none. */
+function issuedBy(stored: BackendTokenFile, baseUrl: string): boolean {
+  return URL.canParse(baseUrl) && stored.backend_origin === new URL(baseUrl).origin;
+}
+
+/** What `.auth/backend-token.json` holds for the backend at `baseUrl`: tokens from it, from another (or an unnamed) backend, or none. */
+export async function storedLoginFor(
+  workspaceDir: string,
+  baseUrl: string,
+): Promise<"this-backend" | "other-backend" | "none"> {
+  const stored = await loadBackendTokenFile(workspaceDir);
+  if (!stored) return "none";
+  return issuedBy(stored, baseUrl) ? "this-backend" : "other-backend";
+}
+
 /**
  * Resolve the bearer token for a backend call, in priority order:
  *   1. the explicit `token` option,
  *   2. the `DOCSX_TOKEN` env var (the CI path),
  *   3. the workspace's stored OAuth tokens (`.auth/backend-token.json`), refreshing them against
- *      the backend when expired (rotated tokens are written back to the file).
+ *      the backend when expired (rotated tokens are written back to the file). They are used only
+ *      for the backend origin the file names.
  */
 export async function resolveBackendToken(opts: {
   baseUrl: string;
@@ -73,6 +92,12 @@ export async function resolveBackendToken(opts: {
   const stored = await loadBackendTokenFile(opts.workspaceDir);
   if (!stored) {
     throw new BackendClientError(`no bearer token: ${reloginHint}`);
+  }
+  if (!issuedBy(stored, opts.baseUrl)) {
+    const from = stored.backend_origin
+      ? `is for ${redactUrl(stored.backend_origin)}`
+      : "does not name its backend";
+    throw new BackendClientError(`no bearer token (the stored sign-in ${from}): ${reloginHint}`);
   }
   const now = opts.now ?? Date.now();
   if (stored.expires_at > now + 30_000) return stored.access_token;
@@ -101,6 +126,7 @@ export async function resolveBackendToken(opts: {
     access_token: refreshed.access_token,
     refresh_token: refreshed.refresh_token,
     expires_at: now + refreshed.expires_in * 1000,
+    backend_origin: new URL(opts.baseUrl).origin,
   };
   await saveBackendTokenFile(opts.workspaceDir, tokens);
   return tokens.access_token;

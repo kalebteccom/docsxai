@@ -80,6 +80,38 @@ describe("resolveInsideRoot", () => {
     }
   });
 
+  describe("a symlink whose target does not exist", () => {
+    beforeAll(() => {
+      symlinkSync(path.join(root, "later"), path.join(root, "to-inside"));
+      symlinkSync(path.join(outside, "later"), path.join(root, "to-outside"));
+      symlinkSync("../outside/later", path.join(root, "to-outside-relative"));
+      symlinkSync("to-outside", path.join(root, "chain"));
+      symlinkSync("loop-b", path.join(root, "loop-a"));
+      symlinkSync("loop-a", path.join(root, "loop-b"));
+    });
+
+    it("is its target when that is inside the root", async () => {
+      expect(await resolveInsideRoot(root, "to-inside")).toBe(path.join(root, "later"));
+      expect(await resolveInsideRoot(root, "to-inside/new")).toBe(path.join(root, "later", "new"));
+    });
+
+    it("is refused when the target is outside, through a chain and for paths beneath it", async () => {
+      for (const p of ["to-outside", "to-outside-relative", "chain", "to-outside/new/deeper"]) {
+        await expect(resolveInsideRoot(root, p), p).rejects.toThrow(
+          "the path is outside the server's workspace root",
+        );
+      }
+    });
+
+    it("is refused when the links form a loop", async () => {
+      for (const p of ["loop-a", "loop-a/new"]) {
+        await expect(resolveInsideRoot(root, p), p).rejects.toThrow(
+          "the path cannot be resolved inside the workspace root",
+        );
+      }
+    });
+  });
+
   it("refuses a path with a NUL byte", async () => {
     await expect(resolveInsideRoot(root, "bad\0name")).rejects.toThrow(WorkspaceRootError);
   });

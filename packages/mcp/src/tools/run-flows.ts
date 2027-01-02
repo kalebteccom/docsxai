@@ -7,20 +7,17 @@ import { promises as fs } from "node:fs";
 import * as path from "node:path";
 import {
   describeBrowserLaunch,
-  describeFsProblem,
   FlowExecutionError,
   inferHaltCause,
   launchPlaywrightSession,
   loadWorkspaceConfig,
-  LocalStorageStateCache,
-  parseAuthStrategyFile,
+  mergePartialRun,
   resolveWorkspacePath,
   resolveWorkspacePathReal,
   runFlow,
-  WorkspacePathEscapeError,
   writeFileAtomic,
   type FlowFile,
-  type StorageState,
+  type RunAuth,
 } from "@docsxai/engine";
 import { z } from "zod";
 import {
@@ -31,9 +28,9 @@ import {
   ok,
   requireWorkspace,
   toFailure,
-  ToolInputError,
   WORKSPACE_ARG,
 } from "../shared.js";
+import { loadRunAuth } from "../run-auth.js";
 import { assertBaseUrlAllowed, httpEgressGuard, rejectCdpOverHttp } from "../http-egress.js";
 
 interface PerFlowResult {
@@ -41,59 +38,14 @@ interface PerFlowResult {
   ok: boolean;
   stepsExecuted?: string[];
   annotationCount?: number;
+  /** Why records of steps outside a startFrom / stopAfter run were not kept. */
+  warnings?: string[];
   artifacts?: { annotations: string; screenshots: string[] };
   haltStep?: string;
   haltCause?: string;
   error?: string;
   /** The next tool call or step for a failed flow. */
   hint?: string;
-}
-
-async function loadAuthStorageState(workspace: string): Promise<StorageState | undefined> {
-  let descriptorPath: string;
-  try {
-    descriptorPath = await resolveWorkspacePathReal(workspace, "auth", "strategy.yaml");
-  } catch (e) {
-    if (e instanceof WorkspacePathEscapeError) {
-      throw new ToolInputError(
-        "auth/strategy.yaml escapes the workspace root",
-        "keep auth/strategy.yaml inside the workspace directory",
-      );
-    }
-    throw e;
-  }
-  let text: string;
-  try {
-    text = await fs.readFile(descriptorPath, "utf8");
-  } catch {
-    return undefined; // no auth configured, run with a fresh context
-  }
-  let descriptor: ReturnType<typeof parseAuthStrategyFile>;
-  try {
-    descriptor = parseAuthStrategyFile(text, descriptorPath);
-  } catch (e) {
-    throw new ToolInputError(
-      `auth/strategy.yaml does not parse: ${(e as Error).message}`,
-      "fix auth/strategy.yaml, then retry",
-    );
-  }
-  const role = descriptor.default_role;
-  let state: StorageState | null;
-  try {
-    state = await new LocalStorageStateCache(resolveWorkspacePath(workspace, ".auth")).load(role);
-  } catch (e) {
-    const problem = describeFsProblem(e);
-    if (!problem) throw e;
-    throw new ToolInputError(problem.reason, problem.next);
-  }
-  if (!state) {
-    throw new ToolInputError(
-      `auth/strategy.yaml configures role "${role}" but its cached session is missing or expired`,
-      "a person has to capture a session: run `docsxai capture-auth <workspace-dir>` on the " +
-        "machine that runs docsxai-mcp, then retry",
-    );
-  }
-  return state;
 }
 
 export const runFlowsTool = defineTool({
@@ -103,12 +55,13 @@ export const runFlowsTool = defineTool({
     "Run the workspace's flows in a real browser, deterministically (no agent, no LLM). " +
     "Screenshots and annotations.json land under docs/<flow>/ and replace the previous output. " +
     "Use it once lint_flows is clean; narrow it with `flow`, and with `startFrom` / " +
-    "`stopAfter` (plus `cdp`) to iterate on one step. Needs the app reachable at `baseUrl` " +
-    "(default: app_url in .docsxai.json), a cached login session when auth/strategy.yaml " +
-    "exists, and a Chromium binary. Returns { allOk, concurrency, flows }: per flow ok, " +
-    "stepsExecuted, annotationCount and artifacts, or on a failure error, hint and, for a halt, " +
-    "haltStep and haltCause. Flows with a `matrix:` are reported as failed here; the CLI's " +
-    "`--variant` runs them. " +
+    "`stopAfter` (plus `cdp`) to iterate on one step, which keeps the output of the steps " +
+    "outside that range. Needs the app reachable at `baseUrl` " +
+    "(default: app_url in .docsxai.json), the login auth/strategy.yaml describes when it " +
+    "exists (a cached session, or the role's variables), and a Chromium binary. " +
+    "Returns { allOk, concurrency, flows }: per flow ok, stepsExecuted, annotationCount and " +
+    "artifacts, or on a failure error, hint and, for a halt, haltStep and haltCause. " +
+    "Flows with a `matrix:` are reported as failed here; the CLI's `--variant` runs them. " +
     "The call returns ok: true even when a flow halted, so check allOk and each " +
     "flows[].ok; for a halt, call diagnose_halt with that flow and haltStep.",
   inputSchema: {
@@ -210,9 +163,10 @@ export const runFlowsTool = defineTool({
       }
     }
 
-    let storageState: StorageState | undefined;
+    // With CDP attach, the operator's Chrome owns its login.
+    let auth: RunAuth | undefined;
     try {
-      storageState = await loadAuthStorageState(ws);
+      auth = args.cdp ? undefined : await loadRunAuth(ws, { baseURL, config: wsCfg, ctx });
     } catch (e) {
       return toFailure(e);
     }
@@ -235,12 +189,11 @@ export const runFlowsTool = defineTool({
       }
       let session: Awaited<ReturnType<typeof launchPlaywrightSession>>;
       try {
-        // With CDP attach, the operator's Chrome owns its auth state, don't overwrite it.
         session = await launchPlaywrightSession({
           ...(baseURL ? { baseURL } : {}),
           ...(args.headed !== undefined ? { headed: args.headed } : {}),
           ignoreHTTPSErrors,
-          ...(args.cdp ? { connectOverCdp: args.cdp } : storageState ? { storageState } : {}),
+          ...(args.cdp ? { connectOverCdp: args.cdp } : (auth ?? {})),
           docPackRoot: ws,
           ...(flow.environment ? { environment: flow.environment } : {}),
           ...(egressGuard ? { egressGuard } : {}),
@@ -269,39 +222,29 @@ export const runFlowsTool = defineTool({
           flow.name,
           "annotations.json",
         );
-        // startFrom runs only emit the tail steps' annotations, merge them into the existing
-        // file by step id so the prior steps' records (and screenshots) stay in place.
-        let toWrite = result.annotations;
-        if (args.startFrom) {
-          try {
-            const existing = JSON.parse(
-              await fs.readFile(annotationsPath, "utf8"),
-            ) as typeof result.annotations;
-            // Boxes are in screenshot pixels: earlier steps captured at another scale would be mislabelled.
-            const scaleOf = (f: { device_scale_factor?: number }) => f.device_scale_factor ?? 1;
-            if (
-              Array.isArray(existing?.annotations) &&
-              scaleOf(existing) === scaleOf(result.annotations)
-            ) {
-              const newStepIds = new Set(result.annotations.annotations.map((a) => a.step));
-              toWrite = {
-                ...result.annotations,
-                annotations: [
-                  ...existing.annotations.filter((a) => !newStepIds.has(a.step)),
-                  ...result.annotations.annotations,
-                ],
-              };
-            }
-          } catch {
-            // No existing file, write what we have.
-          }
-        }
+        // With startFrom or stopAfter only part of the flow ran: the other steps keep the records
+        // (and screenshots) they have.
+        const warnings: string[] = [];
+        const toWrite =
+          args.startFrom || args.stopAfter
+            ? await mergePartialRun(
+                annotationsPath,
+                {
+                  annotations: result.annotations,
+                  flowSteps: flow.steps,
+                  startFrom: args.startFrom,
+                  stopAfter: args.stopAfter,
+                },
+                (m) => warnings.push(m),
+              )
+            : result.annotations;
         await writeFileAtomic(annotationsPath, JSON.stringify(toWrite, null, 2) + "\n", "utf8");
         return {
           flow: flow.name,
           ok: true,
           stepsExecuted: result.steps.map((s) => s.id),
           annotationCount: toWrite.annotations.length,
+          ...(warnings.length > 0 ? { warnings } : {}),
           artifacts: {
             annotations: annotationsPath,
             screenshots: result.steps

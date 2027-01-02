@@ -24,7 +24,7 @@ mocked test for that class is worse than no test, because it reads as coverage.
 - Chromium-gated suites use the established pattern:
   `describe.skipIf(!chromiumAvailable)` with the shared availability probe.
   A Chromium-capable runner installs it with the documented
-  `pnpm -C packages/engine exec playwright-core install chromium` step. The Woodpecker keystone step is disabled until its image carries Chromium.
+  `pnpm -C packages/engine exec playwright-core install chromium` step. In CI, `.woodpecker/browser-tests.yaml` does this for `test/keystone*.test.ts` and `test/egress-proxy.test.ts`. Other Chromium-gated suites run only in `ci.yaml`, where they skip.
 - Keystone fixtures are self-contained: the toy site under
   `packages/engine/test/fixtures/toy-site/` served over loopback `node:http`.
   New keystone scenarios extend the toy site. They never reach for live

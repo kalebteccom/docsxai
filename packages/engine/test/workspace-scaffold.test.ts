@@ -23,7 +23,7 @@ afterEach(async () => {
 const read = (dir: string, rel: string) => fs.readFile(path.join(dir, rel), "utf8");
 
 describe("the files init creates", () => {
-  it("lists them in the order they are written, the sample before the README", async () => {
+  it("lists the config, the descriptor, then the sample before the README", async () => {
     const r = await initWorkspace({ dir: path.join(tmp, "ws") });
     expect(r.created).toEqual([
       "flows/",
@@ -44,6 +44,18 @@ describe("the files init creates", () => {
     expect(r.created).not.toContain("auth/strategy.yaml");
     expect(r.created.slice(-2)).toEqual([SAMPLE_FLOW_PATH, "README.md"]);
     await expect(fs.access(path.join(r.dir, SAMPLE_FLOW_PATH))).resolves.toBeUndefined();
+  });
+
+  it("leaves the config as it was when the descriptor cannot be written", async () => {
+    const dir = path.join(tmp, "ws");
+    await initWorkspace({ dir, appUrl: "https://first.example.test" });
+    const before = await read(dir, ".docsxai.json");
+    await fs.rm(path.join(dir, "auth", "strategy.yaml"));
+    await fs.mkdir(path.join(dir, "auth", "strategy.yaml"));
+    await expect(
+      initWorkspace({ dir, appUrl: "https://second.example.test", force: true }),
+    ).rejects.toThrow(/EISDIR/);
+    expect(await read(dir, ".docsxai.json")).toBe(before);
   });
 
   it("writes nothing when it refuses a directory that is not empty", async () => {
@@ -108,6 +120,16 @@ describe("the README's config line", () => {
 });
 
 describe("init over a workspace that has files of the user's", () => {
+  it("refuses auth none over an auth descriptor and leaves the workspace as it was", async () => {
+    const dir = path.join(tmp, "ws");
+    await initWorkspace({ dir, appUrl: "https://one.example.com" });
+    const config = await fs.readFile(path.join(dir, ".docsxai.json"), "utf8");
+    await expect(
+      initWorkspace({ dir, force: true, auth: "none", appUrl: "https://two.example.com" }),
+    ).rejects.toThrow(/has auth\/strategy\.yaml/);
+    expect(await fs.readFile(path.join(dir, ".docsxai.json"), "utf8")).toBe(config);
+  });
+
   it("leaves other flows alone, restores the sample and rewrites the README", async () => {
     const dir = path.join(tmp, "ws");
     await initWorkspace({ dir, appUrl: "https://one.example.com" });

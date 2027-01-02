@@ -4,10 +4,13 @@
 // and publishes one page per document in a GitBook space. Content reaches a space through a change
 // request (GitBook's branch-like draft): the publisher opens one, applies the page and screenshot
 // changes as content batches, writes the manifest page into the same draft and merges it. Page
-// identity is the section name, mapped to a page id in the manifest page (see manifest.ts).
+// identity is the section name, mapped to a page id in the manifest page (see manifest.ts). The
+// manifest can also name the project the target belongs to; a push for another one is refused
+// before any write.
 //
 // Idempotency: the manifest records the content hash of every page, the hash covering the title,
-// the rendered markdown and the sha256 of every screenshot. A push writes only pages whose hash
+// the rendered markdown and the sha256 of every screenshot. It takes the slug a section asks for,
+// not the one a new page got because a sibling had it. A push writes only pages whose hash
 // changed and opens a change request only when there is something to write. An unchanged pack
 // costs a page listing, a read of the manifest page and zero writes. A push that fails before the
 // merge archives its draft, so nothing half-written goes live and the manifest never describes
@@ -37,18 +40,24 @@ import {
 } from "./adf-markdown.js";
 import { type GitBookPublishConfig, maskToken, parseConfig } from "./config.js";
 import {
-  type ContentChange,
+  type FileUpload,
+  freeSlugs,
+  manifestChange,
+  MAX_PAGE_FILES,
+  pageChanges,
+} from "./content-batch.js";
+import {
   GitBookClient,
   type GitBookClientOptions,
   type GitBookUrlOptions,
   type LivePage,
 } from "./gitbook-client.js";
 import {
+  claimProject,
   emptyManifest,
   type Manifest,
   MANIFEST_SLUG,
   MANIFEST_TITLE,
-  manifestToMarkdown,
   parseManifestMarkdown,
 } from "./manifest.js";
 import { readRegularFile } from "./read-file.js";
@@ -134,13 +143,6 @@ function assertDistinctSections(documents: AdfDocument[], titlePrefix?: string):
   }
 }
 
-interface FileUpload {
-  ref: string;
-  name: string;
-  contentType: string;
-  base64: string;
-}
-
 interface Prepared {
   section: string;
   key: string;
@@ -152,8 +154,8 @@ interface Prepared {
 
 /**
  * One document rendered and hashed. Screenshots are read from inside the workspace and hashed as
- * read; those that fit GitBook's inline limit travel with the page, the others are named in
- * `warnings` and replaced by a caption.
+ * read; those that fit GitBook's limits travel with the page, the others are named in `warnings`
+ * and replaced by a caption.
  */
 async function prepare(
   workspaceDir: string,
@@ -188,10 +190,13 @@ async function prepare(
     sources.set(name, { source, fileName: att.fileName });
     hashes.push([name, sha256Hex(data)]);
     const tooBig = data.byteLength > MAX_INLINE_IMAGE_BYTES;
-    if (tooBig || sent + data.byteLength > MAX_PAGE_IMAGE_BYTES) {
+    const tooMany = files.length >= MAX_PAGE_FILES;
+    if (tooBig || tooMany || sent + data.byteLength > MAX_PAGE_IMAGE_BYTES) {
       const why = tooBig
         ? `GitBook takes at most ${MAX_INLINE_IMAGE_BYTES} bytes inline per file`
-        : `a page sends at most ${MAX_PAGE_IMAGE_BYTES} bytes of screenshots`;
+        : tooMany
+          ? `a page sends at most ${MAX_PAGE_FILES} screenshots`
+          : `a page sends at most ${MAX_PAGE_IMAGE_BYTES} bytes of screenshots`;
       warnings.push(
         `section ${quoted(doc.section)}: screenshot ${name} (${data.byteLength} bytes) was not uploaded, ${why}`,
       );
@@ -279,27 +284,6 @@ async function loadManifest(
   if (markdown === null) return { manifest: emptyManifest() };
   const manifest = parseManifestMarkdown(markdown, (m) => log.warn(m), `manifest page ${page.id}`);
   return { manifest, page };
-}
-
-/** One manifest write: an update of the manifest page, or the hidden page created on the first push. */
-function manifestChange(
-  manifest: Manifest,
-  manifestPageId: string | undefined,
-  parentPageId: string | undefined,
-): ContentChange {
-  const document = { markdown: withTitle(MANIFEST_TITLE, manifestToMarkdown(manifest)) };
-  return manifestPageId
-    ? { operation: "update_page", page: manifestPageId, title: MANIFEST_TITLE, document }
-    : {
-        operation: "insert_page",
-        title: MANIFEST_TITLE,
-        slug: MANIFEST_SLUG,
-        ...(parentPageId ? { into: parentPageId } : {}),
-        hidden: true,
-        noIndex: true,
-        noRobotsIndex: true,
-        document,
-      };
 }
 
 /** Runs `work` in a new change request and archives the draft when `work` throws. */
@@ -396,6 +380,7 @@ export function createGitBookPublisher(options: GitBookPublisherOptions = {}): P
         // manifest names anywhere else in the space is never written.
         const siblings = scope.filter((p) => p.type === "document");
         const { manifest, page: manifestPage } = await loadManifest(client, config, siblings, log);
+        const claimed = claimProject(manifest, config.project);
         const live = new Map(
           siblings
             .filter((p) => p.id !== manifestPage?.id)
@@ -424,26 +409,25 @@ export function createGitBookPublisher(options: GitBookPublisherOptions = {}): P
 
         const written = new Map<string, string>();
         let conflict: string | null = null;
-        if (todo.length > 0) {
+        if (todo.length > 0 || claimed) {
+          // Groups count too: whatever sits under the target can hold a slug a new page wants.
+          const slugs = freeSlugs(
+            [
+              ...todo.filter((p) => !found.get(p.key)).map((p) => pageSlug(p.key)),
+              ...(manifestPage ? [] : [MANIFEST_SLUG]),
+            ],
+            scope,
+          );
           const outcome = await inChangeRequest(client, space, log, async (crId) => {
             for (const p of todo) {
               const current = found.get(p.key);
-              const changes: ContentChange[] = [];
-              if (p.files.length > 0) changes.push({ operation: "insert_files", files: p.files });
-              changes.push(
+              const changes = pageChanges(
+                p,
                 current
-                  ? {
-                      operation: "update_page",
-                      page: current.id,
-                      title: p.title,
-                      document: { markdown: p.markdown },
-                    }
+                  ? { pageId: current.id }
                   : {
-                      operation: "insert_page",
-                      title: p.title,
-                      slug: pageSlug(p.key),
-                      ...(config.parent_page_id ? { into: config.parent_page_id } : {}),
-                      document: { markdown: p.markdown },
+                      slug: slugs.get(pageSlug(p.key))!,
+                      parentPageId: config.parent_page_id,
                     },
               );
               const applied = await client.applyChanges(space, crId, changes);
@@ -457,7 +441,12 @@ export function createGitBookPublisher(options: GitBookPublisherOptions = {}): P
               written.set(p.key, id);
             }
             const applied = await client.applyChanges(space, crId, [
-              manifestChange(manifest, manifestPage?.id, config.parent_page_id),
+              manifestChange(
+                manifest,
+                manifestPage?.id,
+                config.parent_page_id,
+                slugs.get(MANIFEST_SLUG),
+              ),
             ]);
             const merged = await client.merge(space, crId);
             return { crId, manifestId: manifestPage?.id ?? applied.created[0], merged };

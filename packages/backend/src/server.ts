@@ -31,6 +31,7 @@ import {
   isArtifact,
   sendJson,
 } from "./http.js";
+import { isLoopbackBind, isLoopbackHostHeader } from "./loopback-host.js";
 import { OAuthIssuer, refreshTokenTtlMs } from "./oauth.js";
 import { handleAuthorize, handleToken } from "./oauth-http.js";
 import { pluginConfigProblem } from "./publisher-policy.js";
@@ -40,7 +41,7 @@ import { QueuedDispatcher, type RunDispatcher } from "./webhook.js";
 import { handleGitHubWebhook } from "./webhook-http.js";
 
 export interface BackendStubOptions {
-  /** If set, `Authorization: Bearer <t>` must equal this (or be a live OAuth access token). If unset, any non-empty bearer token passes (it's a stub). */
+  /** If set, `Authorization: Bearer <t>` must equal this (or be a live OAuth access token). If unset, any non-empty bearer token passes (it's a stub), and on a loopback bind only requests whose Host is a loopback name or address are answered, the GitHub webhook aside. */
   token?: string;
   /** Bring your own store. Takes precedence over `dataDir`. */
   store?: BackendStore;
@@ -85,6 +86,12 @@ export function createBackendStub(opts: BackendStubOptions = {}): {
     });
   });
 
+  // Kept from the `listening` event: `server.address()` is null once the server is closing.
+  let loopbackBind = true;
+  server.on("listening", () => {
+    loopbackBind = isLoopbackBind(server.address());
+  });
+
   function sendUnauthorized(res: ServerResponse, message: string): void {
     res.setHeader("WWW-Authenticate", 'Bearer error="invalid_token"');
     sendJson(res, 401, { error: "unauthorized", message });
@@ -120,6 +127,22 @@ export function createBackendStub(opts: BackendStubOptions = {}): {
       res.setHeader("Warning", `199 - "client API version ${reqVersion} != server ${API_VERSION}"`);
     }
 
+    const normPath = url.pathname.replace(/\/+$/, "") || "/";
+    const isWebhook = normPath === "/v1/github/webhook";
+    // The webhook is exempt: GitHub addresses it by its public name, and it checks a signature.
+    if (
+      opts.token === undefined &&
+      loopbackBind &&
+      !isWebhook &&
+      !isLoopbackHostHeader(req.headers.host)
+    ) {
+      return sendJson(res, 403, {
+        error: "forbidden",
+        message:
+          "without a token this server answers only on localhost: use http://127.0.0.1 or http://localhost, or start it with DOCSX_TOKEN set",
+      });
+    }
+
     let matched: ReturnType<typeof matchRoute>;
     try {
       matched = matchRoute(method, url.pathname);
@@ -145,12 +168,11 @@ export function createBackendStub(opts: BackendStubOptions = {}): {
 
     // Auth gate (everything except /v1/health, the OAuth endpoints, and the GitHub webhook,
     // the webhook is HMAC-signature-verified instead of bearer-gated).
-    const normPath = url.pathname.replace(/\/+$/, "") || "/";
     const noAuth =
       normPath === "/v1/health" ||
       normPath === "/v1/oauth/authorize" ||
       normPath === "/v1/oauth/token" ||
-      normPath === "/v1/github/webhook";
+      isWebhook;
     if (!noAuth) {
       const token = bearerToken(req);
       if (token === null) return sendUnauthorized(res, "missing Bearer token");

@@ -361,6 +361,7 @@ describe("SpawnRunner.materializeWorkspace", () => {
     const { store, src } = seed({
       flows: { schema: "docsxai/flows@1", files: { "../x.flow.yaml": FLOW } },
     });
+    store.finalizeRevision(src.workspaceId, src.projectId, src.revisionId);
     const workRoot = fs.mkdtempSync(path.join(os.tmpdir(), "docsxai-materialize-root-"));
     try {
       const job = {

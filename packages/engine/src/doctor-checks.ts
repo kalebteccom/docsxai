@@ -10,6 +10,7 @@ import { existsSync, promises as fs } from "node:fs";
 import * as path from "node:path";
 import { parseAuthStrategyFile, storageStateFileName } from "./auth.js";
 import { requestLimits } from "./backend-client-fetch.js";
+import { storedLoginFor } from "./backend-client-token.js";
 import { redactUrl, redactUrlsIn, shellQuote } from "./cli-messages.js";
 import {
   EGRESS_DENY_PRIVATE_ENV,
@@ -19,6 +20,7 @@ import {
 } from "./egress-guard.js";
 import { FlowFileError, parseFlowFile } from "./flow-file.js";
 import { chromiumExecutablePath } from "./playwright-driver.js";
+import { isConnectionStrategy } from "./run-auth.js";
 import { resolveViewerBin, VIEWER_BIN_ENV, VIEWER_BIN_NAME, VIEWER_PACKAGE } from "./viewer-bin.js";
 import { resolveWorkspacePath, WORKSPACE_CONFIG_FILE } from "./workspace.js";
 
@@ -276,6 +278,16 @@ export async function checkAuth(workspaceDir: string, now: number): Promise<Doct
       detail: `auth/strategy.yaml ok, role(s) ${roles} (default "${role}", strategy ${descriptor.roles[role]!.strategy})`,
     },
   ];
+  const { strategy, cache } = descriptor.roles[role]!;
+  const elsewhere = isConnectionStrategy(strategy)
+    ? `role "${role}" signs in on every run, so there is no session to cache`
+    : cache.store === "backend"
+      ? `the session for role "${role}" is cached on the backend, \`run\` checks it`
+      : undefined;
+  if (elsewhere) {
+    checks.push({ name: "auth", ok: true, info: true, detail: elsewhere });
+    return checks;
+  }
   // Cached-session freshness for the default role (the one `run` loads).
   const sessionPath = resolveWorkspacePath(workspaceDir, ".auth", storageStateFileName(role));
   const sessionText = await readTextIfExists(sessionPath);
@@ -337,7 +349,7 @@ export async function checkBackend(
   // Token presence is a note, not a gate, /v1/health is unauthenticated.
   const tokenNote = env.DOCSX_TOKEN
     ? "token: DOCSX_TOKEN set"
-    : existsSync(path.join(path.resolve(workspaceDir), ".auth", "backend-token.json"))
+    : (await storedLoginFor(workspaceDir, backendUrl)) === "this-backend"
       ? "token: OAuth tokens at .auth/backend-token.json"
       : "no token, push/pull need DOCSX_TOKEN or `docsxai login --oauth`";
   const base = backendUrl.replace(/\/+$/, "");

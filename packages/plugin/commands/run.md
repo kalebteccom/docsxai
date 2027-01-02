@@ -11,7 +11,7 @@ Pass every value as its own single-quoted shell word (an embedded `'` is written
 docsxai run '<workspace-dir>' [flags]
 ```
 
-This loads `<workspace-dir>/flows/<flow>.flow.yaml` plus the cached session in `<workspace-dir>/.auth/`, launches headless Chromium, replays each flow, and re-emits `docs/<flow>/annotations.json` and the screenshots. A flow with a top-level `matrix:` runs once per variant and writes under `docs/<flow>/<variant>/`; `--variant <id>` runs one of them. `--verify-determinism` runs the selected flows 2 to 5 times (`--runs`) and byte-compares every artefact: the workspace output is written only when all runs agree, and the report names the first differing artefact (exit 0 identical, 1 differing or halted).
+This loads `<workspace-dir>/flows/<flow>.flow.yaml` plus the login its `auth/strategy.yaml` describes (the cached session, or for `http-basic`, `pat-header` and `mtls` the role's variables), launches headless Chromium, replays each flow, and re-emits `docs/<flow>/annotations.json` and the screenshots. A flow with a top-level `matrix:` runs once per variant and writes under `docs/<flow>/<variant>/`; `--variant <id>` runs one of them. `--verify-determinism` runs the selected flows 2 to 5 times (`--runs`) and byte-compares every artefact: the workspace output is written only when all runs agree, and the report names the first differing artefact (exit 0 identical, 1 differing or halted).
 
 `--device-scale-factor <1-4>` captures at that many device pixels per CSS pixel (default 1); `annotations.json` records it and `docsxai burn` reads it. Not with `--cdp`.
 

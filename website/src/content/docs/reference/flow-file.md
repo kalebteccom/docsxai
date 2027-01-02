@@ -299,14 +299,16 @@ reproducibility:
 
 ```yaml
 redactions:
-  - { selector: $api_key_field } # element's bounding box at capture time
+  - { selector: $api_key_field } # every visible match, at capture time
   - { selector: $billing_total, style: pixelate } # 16-px mosaic instead of the default solid box
   - { region: { x: 10, y: 80, width: 220, height: 40 } } # fixed rect in CSS pixels
 ```
 
-`style` is `box` (solid black, the default) or `pixelate`. A selector that
-matches nothing at capture time is skipped with a stderr warning - redacting
-an absent element is vacuously satisfied, never a halt. An annotation
+`style` is `box` (solid black, the default) or `pixelate`. A selector masks the
+bounding box of every visible element it matches. A selector with no visible
+match at capture time is skipped with a stderr warning - redacting
+an absent element is vacuously satisfied, never a halt. When a selector does not parse
+or the page cannot be measured, the step fails and no screenshot is written. An annotation
 anchored to a redacted element would point at a black box; lint rule R010
 flags that.
 

@@ -47,6 +47,13 @@ export function explainBackendFailure(
       `check backend_url in ${WORKSPACE_CONFIG_FILE} and that the backend is running, then ${login}`,
     );
   }
+  // fetch refuses a URL it cannot use (user:password in it, say) and quotes that URL.
+  if (e instanceof TypeError && /\bURL\b/.test(e.message)) {
+    return withNext(
+      `cannot use the backend URL (${sanitizeForTerminal(redactUrlsIn(e.message))})`,
+      `check backend_url in ${WORKSPACE_CONFIG_FILE} or --backend-url (no user:password in it), then ${login}`,
+    );
+  }
   if (!(e instanceof BackendClientError)) return undefined;
   // The message carries the start of the response body, which the backend controls, and can
   // quote a URL with its credentials or query.
@@ -79,6 +86,19 @@ export function explainBackendFailure(
     );
   }
   return message;
+}
+
+/**
+ * The message for an error while a login is loaded or saved, when the role's cache may be on the
+ * backend: a backend failure is explained, and any other message keeps no URL credentials.
+ */
+export function explainAuthFailure(
+  e: unknown,
+  backendUrl: string | undefined,
+  workspaceDir: string,
+): string {
+  const explained = backendUrl ? explainBackendFailure(e, backendUrl, workspaceDir) : undefined;
+  return explained ?? redactUrlsIn(e instanceof Error ? e.message : String(e));
 }
 
 /** Why `.docsxai.json` did not load as a workspace config, as a phrase for parentheses. */

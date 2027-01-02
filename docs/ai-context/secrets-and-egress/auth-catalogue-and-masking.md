@@ -15,6 +15,14 @@ new egress path (publisher plugins, backend relay, webhook strategies).
   AES-256-GCM envelope encrypted **client-side** (`BackendStateCache`,
   key from `DOCSX_CACHE_KEY`); the backend stores ciphertext it cannot
   read.
+- Connection-level credentials (`http-basic`, `pat-header`, `mtls`) are read
+  again on every run (`run-auth.ts`), never cached, and bound to the app's
+  origin. Over the MCP HTTP transport that is the origin of the workspace's
+  `app_url`, whatever `baseUrl` the caller passes. Playwright repeats a route's
+  header overrides on redirects, so a `pat-header` token follows a redirect from
+  the app to another origin.
+- The OAuth tokens in `.auth/backend-token.json` name the backend origin that
+  issued them and are sent to no other.
 - Masking happens **before** any persistence or serialization, not after.
   The sink applies the mask, then writes. New egress surfaces copy the
   browxai `<SECRET_NAME>` substitution norm (see the Confluence publisher's

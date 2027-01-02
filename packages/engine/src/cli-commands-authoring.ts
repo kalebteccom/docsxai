@@ -7,7 +7,6 @@
 
 import { promises as fs } from "node:fs";
 import * as path from "node:path";
-import { LocalStorageStateCache, parseAuthStrategyFile } from "./auth.js";
 import { waitForBrowserClose } from "./browser-wait.js";
 import { describeBrowserLaunch, describePageLoad } from "./browser-launch-error.js";
 import { type FlowFile } from "./doc-pack.js";
@@ -30,10 +29,12 @@ import { buildFlowTree, formatTreeText } from "./flow-tree.js";
 import { readPluginsLock, readWorkspacePluginsConfig } from "./plugins/lock.js";
 import { resolvePlugins } from "./plugins/runtime.js";
 import { launchPlaywrightSession } from "./playwright-driver.js";
+import { resolveInspectAuth, type RunAuth } from "./run-auth.js";
 import { loadWorkspaceConfig, resolveWorkspacePath } from "./workspace.js";
 import { bareValueFlagExit, claimFlowName, listFlowFiles } from "./cli-shared.js";
+import { explainAuthFailure } from "./cli-backend-errors.js";
 import { parseCommandFlags } from "./cli-flags.js";
-import { describeFsProblem, shellQuote, usageError, withNext } from "./cli-messages.js";
+import { describeFsError, shellQuote, usageError, withNext } from "./cli-messages.js";
 
 export async function cmdInspect(args: string[]): Promise<number> {
   const parsed = parseCommandFlags("inspect", args);
@@ -77,30 +78,22 @@ export async function cmdInspect(args: string[]): Promise<number> {
     typeof flags.get("wait-for") === "string" ? (flags.get("wait-for") as string) : undefined;
   const waitMs = typeof waitFlag === "string" ? Number(waitFlag) : 800;
 
-  let storageState: import("./auth.js").StorageState | undefined;
+  let auth: RunAuth | null = null;
   if (!cdp) {
-    let role = typeof flags.get("role") === "string" ? (flags.get("role") as string) : undefined;
-    if (!role) {
-      try {
-        role = parseAuthStrategyFile(
-          await fs.readFile(resolveWorkspacePath(workspaceDir, "auth", "strategy.yaml"), "utf8"),
-        ).default_role;
-      } catch {
-        role = "editor";
-      }
-    }
+    const roleFlag = flags.get("role");
+    let role: string;
     try {
-      storageState =
-        (await new LocalStorageStateCache(resolveWorkspacePath(workspaceDir, ".auth")).load(
-          role,
-        )) ?? undefined;
+      ({ role, auth } = await resolveInspectAuth(
+        workspaceDir,
+        typeof roleFlag === "string" ? roleFlag : undefined,
+        url,
+      ));
     } catch (e) {
-      const problem = describeFsProblem(e);
-      if (!problem) throw e;
-      process.stderr.write(`inspect: ${withNext(problem.reason, problem.next)}\n`);
+      const text = describeFsError(e) ?? explainAuthFailure(e, wsCfg?.backend_url, workspaceDir);
+      process.stderr.write(`inspect: ${text}\n`);
       return 1;
     }
-    if (!storageState) {
+    if (!auth) {
       process.stderr.write(
         `inspect: no valid cached session for role "${role}", so it inspects unauthenticated (run \`docsxai capture-auth\` first if the app needs login)\n`,
       );
@@ -116,7 +109,7 @@ export async function cmdInspect(args: string[]): Promise<number> {
             ...(url ? { baseURL: url } : {}),
             headed,
             ignoreHTTPSErrors,
-            ...(storageState ? { storageState } : {}),
+            ...(auth ?? {}),
           }),
       docPackRoot: workspaceDir,
     });

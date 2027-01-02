@@ -156,10 +156,10 @@ export const RedactionRegion = z
 export type RedactionRegion = z.infer<typeof RedactionRegion>;
 
 /**
- * One area to mask on every screenshot it applies to (step shots *and* halt shots): either an
- * element (locator ref / inline selector, resolved to its bounding box at capture time) or a fixed
- * `region`. Default `style` is `box` (solid #000 fill); `pixelate` is a 16-px mosaic. A selector
- * that matches nothing at capture time is skipped with a stderr warning, redacting an absent
+ * One area to mask on every screenshot it applies to (step shots *and* halt shots): either a
+ * selector (locator ref / inline, resolved at capture time to the box of every visible match) or a
+ * fixed `region`. Default `style` is `box` (solid #000 fill); `pixelate` is a 16-px mosaic. A selector
+ * with no visible match at capture time is skipped with a stderr warning, redacting an absent
  * element is vacuously satisfied, never a halt. Flow-level `redactions` apply to every step;
  * per-step `redactions` are additive.
  */

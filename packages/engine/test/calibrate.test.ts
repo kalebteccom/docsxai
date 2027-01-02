@@ -102,4 +102,24 @@ describe("calibrate", () => {
     expect(r.wroteStyle).toBe(false);
     expect(await fs.readFile(r.stylePath, "utf8")).toMatch(/custom: true/);
   });
+  it("keeps an existing flow file with other content unless forced", async () => {
+    const ws = path.join(tmp, "ws4");
+    const first = await calibrate({ workspaceDir: ws, fromText: FLOW_YAML });
+    await fs.writeFile(first.flowFilePath, `# edited by hand\n${FLOW_YAML}`);
+    await expect(calibrate({ workspaceDir: ws, fromText: FLOW_YAML })).rejects.toMatchObject({
+      name: "CalibrateError",
+      field: "exists",
+      message: expect.stringContaining(first.flowFilePath),
+    });
+    expect(await fs.readFile(first.flowFilePath, "utf8")).toContain("# edited by hand");
+    await calibrate({ workspaceDir: ws, fromText: FLOW_YAML, force: true });
+    expect(await fs.readFile(first.flowFilePath, "utf8")).not.toContain("# edited by hand");
+    expect((await fs.readdir(path.join(ws, "flows"))).sort()).toEqual(["recap-open.flow.yaml"]);
+  });
+  it("accepts the same flow twice", async () => {
+    const ws = path.join(tmp, "ws5");
+    const first = await calibrate({ workspaceDir: ws, fromText: FLOW_YAML });
+    const again = await calibrate({ workspaceDir: ws, fromText: FLOW_GUIDE_MD });
+    expect(again.flowFilePath).toBe(first.flowFilePath);
+  });
 });

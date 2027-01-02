@@ -37,6 +37,14 @@ export interface FakeGraph {
   downloadRedirectsTo: string | null;
   /** Authorization header of every download request (empty string when none was sent). */
   downloadAuthHeaders: string[];
+  /** Called with `METHOD library-relative-path` of every request; a returned answer is sent instead of the real one. */
+  intercept:
+    | ((
+        request: string,
+      ) => { status: number; headers?: Record<string, string> } | "stall" | undefined)
+    | null;
+  /** `<conflictBehavior> library-relative-path` of every PUT that reached the library. */
+  conflicts: string[];
   /** `METHOD library-relative-path` entries that never get an answer, to exercise timeouts. */
   stall: string[];
   /** `METHOD library-relative-path` entries answered 200 with a body that never finishes. */
@@ -71,6 +79,8 @@ export async function startFakeGraph(expectedToken: string): Promise<FakeGraph> 
     redirectReadsTo: null,
     downloadRedirectsTo: null,
     downloadAuthHeaders: [],
+    intercept: null,
+    conflicts: [],
     stall: [],
     stallBody: [],
     close: async () => {},
@@ -124,6 +134,14 @@ export async function startFakeGraph(expectedToken: string): Promise<FakeGraph> 
       }
       const itemPath = match[1]!.split("/").map(decodeURIComponent).join("/");
 
+      const answer = state.intercept?.(`${req.method} ${itemPath}`);
+      if (answer) {
+        req.resume();
+        if (answer === "stall") return;
+        res.writeHead(answer.status, { "content-type": "application/json", ...answer.headers });
+        res.end("{}");
+        return;
+      }
       if (state.stall.includes(`${req.method} ${itemPath}`)) {
         req.resume();
         return;
@@ -164,8 +182,14 @@ export async function startFakeGraph(expectedToken: string): Promise<FakeGraph> 
 
       if (req.method === "PUT") {
         const data = await readBody(req);
-        state.writes++;
         const prior = state.files.get(itemPath);
+        const conflict = url.searchParams.get("@microsoft.graph.conflictBehavior") ?? "replace";
+        state.conflicts.push(`${conflict} ${itemPath}`);
+        if (prior && conflict === "fail") {
+          sendJson(409, { error: { code: "nameAlreadyExists" } });
+          return;
+        }
+        state.writes++;
         const file: FakeFile = {
           data,
           contentType: String(req.headers["content-type"] ?? ""),

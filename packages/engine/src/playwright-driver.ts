@@ -12,12 +12,14 @@ import { existsSync, promises as fs } from "node:fs";
 import * as path from "node:path";
 import {
   chromium,
+  errors,
   type Browser,
   type BrowserContext,
   type BrowserContextOptions,
   type Page,
 } from "playwright-core";
 import { type BoundingBox, type EnvironmentSpec } from "./doc-pack.js";
+import { RedactionError } from "./flow-halt.js";
 import { attachSkipNotice, environmentContextOptions } from "./environment-spec.js";
 
 export { environmentContextOptions };
@@ -33,12 +35,15 @@ import {
   type BrowserDriver,
   type ResolvedRedaction,
 } from "./flow-runtime.js";
+import { startEgressProxy } from "./egress-proxy.js";
+import { installOriginHeaders, type OriginHeaders } from "./origin-headers.js";
 import { type StorageState } from "./auth.js";
 import { budget, withTimeout } from "./driver-budget.js";
 import { type NearbyBoxes } from "./obstacles.js";
 import { HIDDEN_ATTR, markHidden, unmarkHidden } from "./page-hide.js";
 import { collectNearbyBoxes } from "./page-nearby-boxes.js";
 import { awaitSettled, runSettle } from "./page-settle.js";
+import { visibleRects } from "./page-visible-rects.js";
 import { applyRedactions, type RedactionBox } from "./redact.js";
 import { resolveUploadPath } from "./upload-path.js";
 import { resolveWorkspacePathReal } from "./workspace.js";
@@ -59,12 +64,14 @@ export function chromiumExecutablePath(): string | undefined {
 /**
  * Transparent pass-through to `browser.newContext` for auth mechanisms the engine doesn't model
  * itself (HTTP basic, mTLS client certs, static header tokens). The shapes mirror Playwright's
- * context options; the engine never inspects them.
+ * context options, except `originHeaders`, which the engine adds with a route.
  */
 export interface SessionContextOptions {
-  httpCredentials?: { username: string; password: string };
+  httpCredentials?: { username: string; password: string; origin?: string };
   clientCertificates?: unknown[];
   extraHTTPHeaders?: Record<string, string>;
+  /** Headers for requests to one origin only (see `origin-headers.ts`). */
+  originHeaders?: OriginHeaders;
 }
 
 export interface PlaywrightSessionOptions {
@@ -98,7 +105,7 @@ export interface PlaywrightSessionOptions {
   deviceScaleFactor?: number;
   /** Extra `browser.newContext` options, see {@link SessionContextOptions}. Ignored with `connectOverCdp`. */
   contextOptions?: SessionContextOptions;
-  /** Refuse requests to link-local and metadata addresses (see `egress-guard.ts`). Default: `DOCSX_EGRESS_GUARD` in the environment decides. */
+  /** Refuse requests to link-local and metadata addresses (see `egress-guard.ts`); a launched browser also gets the proxy of `egress-proxy.ts`. Default: `DOCSX_EGRESS_GUARD` in the environment decides. */
   egressGuard?: EgressGuardOptions;
 }
 
@@ -164,10 +171,19 @@ export async function launchPlaywrightSession(
       throw e;
     }
   }
-  const browser = await chromium.launch({
-    headless: !opts.headed,
-    ...(opts.chromiumArgs ? { args: opts.chromiumArgs } : {}),
-  });
+  const { originHeaders, ...contextOptions } = opts.contextOptions ?? {};
+  const proxy = guard && (await startEgressProxy(guard));
+  let browser: Browser;
+  try {
+    browser = await chromium.launch({
+      headless: !opts.headed,
+      ...(opts.chromiumArgs ? { args: opts.chromiumArgs } : {}),
+      ...(proxy ? { proxy: proxy.settings } : {}),
+    });
+  } catch (e) {
+    await proxy?.close();
+    throw e;
+  }
   try {
     // Playwright's `newContext({ storageState })` accepts the `{ cookies, origins }` object directly.
     const context = await browser.newContext({
@@ -176,10 +192,12 @@ export async function launchPlaywrightSession(
       ...(opts.ignoreHTTPSErrors ? { ignoreHTTPSErrors: true } : {}),
       ...(opts.environment ? environmentContextOptions(opts.environment) : {}),
       ...((opts.deviceScaleFactor ?? 1) > 1 ? { deviceScaleFactor: opts.deviceScaleFactor } : {}),
-      ...((opts.contextOptions ?? {}) as BrowserContextOptions),
+      ...(contextOptions as BrowserContextOptions),
       ...egressContextOptions(guard),
     });
     await installEgressGuard(context as unknown as GuardableContext, guard);
+    // Routes run last to first: this one adds the headers, then falls back to the guard's.
+    await installOriginHeaders(context, originHeaders);
     const page = await context.newPage();
     await installClock(page, opts.environment);
     const driver = new PlaywrightDriver(page, opts.docPackRoot ?? ".", opts.outputRoot);
@@ -192,13 +210,25 @@ export async function launchPlaywrightSession(
       close: async () => {
         await context.close().catch(() => {});
         await browser.close().catch(() => {});
+        await proxy?.close();
       },
     };
   } catch (e) {
     // The caller never receives the session, so nothing else would close this browser.
     await browser.close().catch(() => {});
+    await proxy?.close();
     throw e;
   }
+}
+
+/** Longest wait for the page to measure the matches of a redaction selector. */
+const MEASURE_TIMEOUT_MS = 30_000;
+
+/** A rejection handler that reports `what` as a {@link RedactionError}. */
+function cannotMeasure(what: string): (e: Error) => never {
+  return (e) => {
+    throw new RedactionError(`cannot measure ${what}: ${e.message.split("\n")[0]}`, e);
+  };
 }
 
 export class PlaywrightDriver implements BrowserDriver {
@@ -360,62 +390,8 @@ export class PlaywrightDriver implements BrowserDriver {
       return null;
     }
     return loc
-      .evaluate((el: unknown) => {
-        const e = el as {
-          getBoundingClientRect: () => { left: number; top: number; right: number; bottom: number };
-          parentElement: unknown;
-          ownerDocument: {
-            defaultView: {
-              innerWidth: number;
-              innerHeight: number;
-              devicePixelRatio: number;
-              getComputedStyle: (n: unknown) => {
-                overflow: string;
-                overflowX: string;
-                overflowY: string;
-              };
-            };
-          };
-        };
-        const view = e.ownerDocument.defaultView;
-        const r = e.getBoundingClientRect();
-        let x = r.left,
-          y = r.top,
-          right = r.right,
-          bottom = r.bottom;
-        let cur = e.parentElement as {
-          getBoundingClientRect: () => { left: number; top: number; right: number; bottom: number };
-          parentElement: unknown;
-        } | null;
-        while (cur) {
-          const cs = view.getComputedStyle(cur);
-          if (
-            cs.overflow !== "visible" ||
-            cs.overflowX !== "visible" ||
-            cs.overflowY !== "visible"
-          ) {
-            const cr = cur.getBoundingClientRect();
-            if (cr.left > x) x = cr.left;
-            if (cr.top > y) y = cr.top;
-            if (cr.right < right) right = cr.right;
-            if (cr.bottom < bottom) bottom = cr.bottom;
-          }
-          cur = cur.parentElement as typeof cur;
-        }
-        if (x < 0) x = 0;
-        if (y < 0) y = 0;
-        if (right > view.innerWidth) right = view.innerWidth;
-        if (bottom > view.innerHeight) bottom = view.innerHeight;
-        if (right <= x || bottom <= y) return null;
-        // `getBoundingClientRect` + innerWidth/Height are CSS pixels; `page.screenshot()` produces a
-        // *device-pixel* image (CSS × devicePixelRatio, e.g. ~2× on a Retina/zoomed Chrome attached
-        // over CDP). The viewer scales the bbox by clientWidth/naturalWidth where naturalWidth is the
-        // PNG's device-pixel width, so the stored bbox must be in that same device-pixel space or the
-        // halo lands at CSS-coords-÷-dpr (badly mispositioned, and a wrong target rect throws the
-        // callout into a clamped sliver). Scale here. dpr === 1 (headless default) → no-op.
-        const dpr = view.devicePixelRatio || 1;
-        return { x: x * dpr, y: y * dpr, width: (right - x) * dpr, height: (bottom - y) * dpr };
-      })
+      .evaluate(visibleRects)
+      .then((rects) => rects[0] ?? null)
       .catch(() => null);
   }
   async nearbyBoxes(
@@ -457,28 +433,47 @@ export class PlaywrightDriver implements BrowserDriver {
   }
 
   /**
-   * Resolve redactions to pixel rects in the screenshot's device-pixel space: selector entries via
-   * {@link boundingBox} (already dpr-scaled), fixed regions scaled by the page's devicePixelRatio.
-   * A selector matching nothing on-page is skipped with a warning, an absent element is vacuously
-   * redacted; halting would punish flows for UI that legitimately isn't there.
+   * Visible rect of every element `selector` matches, in the screenshot's device-pixel space. Waits
+   * up to `timeoutMs` for the first visible match, then measures all of them in one round trip, also
+   * after a wait that ran out: a busy page can have matches it had no time to report. Hidden matches
+   * are left out. Empty when nothing visible matches; any other problem (a selector that does not
+   * parse, a page that cannot be measured) throws.
+   */
+  private async visibleBoxes(selector: string, timeoutMs: number): Promise<BoundingBox[]> {
+    const visible = this.page.locator(selector).filter({ visible: true });
+    try {
+      await visible.first().waitFor({ state: "visible", timeout: timeoutMs });
+    } catch (e) {
+      if (!(e instanceof errors.TimeoutError)) throw e;
+    }
+    return withTimeout(visible.evaluateAll(visibleRects), MEASURE_TIMEOUT_MS);
+  }
+
+  /**
+   * Resolve redactions to pixel rects in the screenshot's device-pixel space: selector entries to
+   * the box of every visible match ({@link visibleBoxes}), fixed regions scaled by the page's
+   * devicePixelRatio. A selector with no visible match is skipped with a warning, an absent element
+   * is vacuously redacted; halting would punish flows for UI that legitimately isn't there.
+   * Throws {@link RedactionError} when a redaction cannot be measured.
    */
   private async resolveRedactionBoxes(redactions: ResolvedRedaction[]): Promise<RedactionBox[]> {
     const boxes: RedactionBox[] = [];
     let dpr: number | undefined;
     for (const r of redactions) {
       if ("selector" in r) {
-        const bbox = await this.boundingBox(r.selector, 1000);
-        if (!bbox || bbox.width <= 0 || bbox.height <= 0) {
+        const found = await this.visibleBoxes(r.selector, 1000).catch(
+          cannotMeasure(`redaction selector ${r.selector}`),
+        );
+        if (found.length === 0) {
           process.stderr.write(
             `screenshot: redaction selector ${r.selector} has no visible box, so it was skipped\n`,
           );
-          continue;
         }
-        boxes.push({ ...bbox, style: r.style });
+        for (const box of found) boxes.push({ ...box, style: r.style });
       } else {
-        dpr ??= await this.page.evaluate(
-          () => (globalThis as { devicePixelRatio?: number }).devicePixelRatio || 1,
-        );
+        dpr ??= await this.page
+          .evaluate(() => (globalThis as { devicePixelRatio?: number }).devicePixelRatio || 1)
+          .catch(cannotMeasure("the page for a redaction region"));
         boxes.push({
           x: r.region.x * dpr,
           y: r.region.y * dpr,
