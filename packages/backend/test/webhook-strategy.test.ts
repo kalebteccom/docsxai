@@ -7,7 +7,12 @@ import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { WebhookConfig, WebhookStrategy } from "../src/api.js";
 import { MemoryStore } from "../src/index.js";
-import { MAX_PAGE_IDS_LENGTH, publishDetail } from "../src/publish-summary.js";
+import {
+  MAX_PAGE_IDS_LENGTH,
+  MAX_WARNING_LENGTH,
+  publishDetail,
+  publishStoppedDetail,
+} from "../src/publish-summary.js";
 import { runStrategy, type StrategyRunInfo } from "../src/strategy.js";
 import type { WebhookJob } from "../src/webhook.js";
 
@@ -356,6 +361,7 @@ ${body}
       strategy: "wiki-push",
       ok: false,
       detail: 'publishing stopped: upload failed with status 500; page ids {"project":"1000"}',
+      log: "publishing stopped: upload failed with status 500",
     });
   });
 
@@ -364,6 +370,17 @@ ${body}
     expect(result.ok).toBe(false);
     expect(result.detail).toContain('publisher "confluence:push" not found');
     expect(result.detail).toContain("recorder:push");
+  });
+});
+
+describe("publishStoppedDetail", () => {
+  it("cuts a long error and keeps the page ids after it", () => {
+    const page = { id: "1000", action: "created", section: "project" };
+    const error = new Error(`failed in ${workspaceDir}/docs\n${"x".repeat(5000)}`);
+    const detail = publishStoppedDetail(error, [page], workspaceDir);
+    expect(detail).toContain("publishing stopped: failed in [workspace]/docs xxx");
+    expect(detail.endsWith('...; page ids {"project":"1000"}')).toBe(true);
+    expect(detail.length).toBeLessThan(MAX_WARNING_LENGTH + 100);
   });
 });
 

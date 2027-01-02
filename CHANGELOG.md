@@ -35,7 +35,7 @@ All notable changes to this project. Format loosely follows [Keep a Changelog](h
 - **`run --stop-after` keeps the annotations of later steps.**
 - **`push` saves the backend workspace id as soon as it is created**, so a retry uses the same one.
 - **`cache.store: backend` is used by `capture-auth`, `inspect` and MCP `run_flows`.**
-- **The `jwt-injection` token request has the limits of the other sign-in requests.** Backend errors leave out a user name, password or query in the backend URL, and a symlink to a missing file outside the workspace is refused.
+- **The `jwt-injection` token request has the limits of the other sign-in requests.** Backend errors leave out a user name, password or query in the backend URL.
 - **`zip` keeps a directory that is also reached through a link.** A directory inside the workspace is archived under every path that reaches it, and only a link back to a directory being walked is skipped. Links into `.auth/`, `halts/` and, without `--include-viewer`, `.viewer/` stay out of the archive.
 - **Confluence, Guru and SharePoint publishers retry a 429**, up to five times, waiting as long as `Retry-After` says with a cap of 30 seconds.
 - **`notion:push` clears pages whose first page of blocks holds only child pages.** Guru search stops with an error past its page limit instead of returning a partial list.

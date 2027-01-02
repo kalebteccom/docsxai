@@ -172,6 +172,8 @@ export interface StrategyResult {
   strategy: string;
   ok: boolean;
   detail: string;
+  /** The uncut text for the server's error output, when `detail` is a shorter form. Never stored. */
+  log?: string;
 }
 
 export interface StrategyDeps {
@@ -467,7 +469,8 @@ async function wikiPush(
   } catch (e) {
     const pages = partialPages(e);
     if (pages.length === 0) throw e;
-    return failed(publishStoppedDetail(e, pages));
+    const log = `publishing stopped: ${e instanceof Error ? e.message : String(e)}`;
+    return { ...failed(publishStoppedDetail(e, pages, run.workspace_dir)), log };
   }
   return {
     strategy: "wiki-push",

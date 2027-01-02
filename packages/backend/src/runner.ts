@@ -243,8 +243,11 @@ export class SpawnRunner {
         detail: `strategy failed: ${(e as Error).message}`,
       };
     }
-    if (!strategyResult.ok) logStrategyFailure(job, strategyResult.detail, thrown);
-    strategyResult = { ...strategyResult, detail: hidePaths(strategyResult.detail) };
+    if (!strategyResult.ok) {
+      logStrategyFailure(job, strategyResult.log ?? strategyResult.detail, thrown);
+    }
+    const { strategy, ok, detail } = strategyResult;
+    strategyResult = { strategy, ok, detail: hidePaths(detail) };
 
     try {
       store.appendRun(job.workspace_id, job.project_id, {

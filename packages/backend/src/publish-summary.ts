@@ -6,7 +6,7 @@ import { serverPathHider } from "./server-paths.js";
 
 /** Longest run of section and page id pairs in a detail. */
 export const MAX_PAGE_IDS_LENGTH = 1000;
-/** Longest publisher warning quoted in a detail. */
+/** Longest publisher warning or error quoted in a detail. */
 export const MAX_WARNING_LENGTH = 300;
 
 export interface PublishedPage {
@@ -27,6 +27,10 @@ const oneLine = (text: string): string => text.replace(/[\p{Cc}\u2028\u2029]+/gu
 
 const clip = (text: string, max: number): string =>
   text.length > max ? `${text.slice(0, max)}...` : text;
+
+/** A publisher's own text for a detail. Paths are hidden before the cut, which could otherwise split one. */
+const quote = (text: string, workspaceDir: string): string =>
+  clip(serverPathHider(workspaceDir)(oneLine(text)), MAX_WARNING_LENGTH);
 
 /** `; page ids {"<section>":"<id>",...}` with whole pairs only, or nothing when no page names a section. */
 function pageIds(pages: PublishedPage[]): string {
@@ -56,10 +60,7 @@ export function publishDetail(result: PublishOutcome, workspaceDir: string): str
   const { ok, target, pages, warnings } = result;
   const count = warnings.length ? ` (${warnings.length} warnings)` : "";
   const last = ok ? undefined : warnings.at(-1);
-  // Paths are hidden before the cut, which could otherwise split one.
-  const why = last
-    ? `; last warning: ${clip(serverPathHider(workspaceDir)(oneLine(last)), MAX_WARNING_LENGTH)}`
-    : "";
+  const why = last ? `; last warning: ${quote(last, workspaceDir)}` : "";
   const outcome = ok ? "published to" : "the publisher reported a failure for";
   return `${outcome} ${target}: ${actionCounts(pages)}${count}${pageIds(pages)}${why}`;
 }
@@ -74,7 +75,11 @@ export function partialPages(error: unknown): PublishedPage[] {
 }
 
 /** The detail for a publisher that threw after it had written `pages`. */
-export function publishStoppedDetail(error: unknown, pages: PublishedPage[]): string {
+export function publishStoppedDetail(
+  error: unknown,
+  pages: PublishedPage[],
+  workspaceDir: string,
+): string {
   const message = error instanceof Error ? error.message : String(error);
-  return `publishing stopped: ${oneLine(message)}${pageIds(pages)}`;
+  return `publishing stopped: ${quote(message, workspaceDir)}${pageIds(pages)}`;
 }
