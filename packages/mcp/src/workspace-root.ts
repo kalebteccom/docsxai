@@ -5,6 +5,7 @@
 
 import { promises as fs } from "node:fs";
 import * as path from "node:path";
+import { physicalPath } from "@docsxai/engine";
 
 /** Raised for a bad root at startup or a path that escapes it. Messages never echo the path. */
 export class WorkspaceRootError extends Error {
@@ -29,23 +30,23 @@ export async function resolveWorkspaceRoot(root: string | undefined): Promise<st
   throw new WorkspaceRootError("--workspace-root must be an existing directory");
 }
 
-/** Real path of `abs`, resolving symlinks in the deepest part that exists and keeping the rest. */
+/**
+ * Real path of `abs`, which need not exist: its symlinks resolved and the missing part kept. A
+ * symlink to something missing counts as its target, where a write through it would land.
+ */
 async function realpathAllowingMissing(abs: string): Promise<string> {
-  const missing: string[] = [];
-  let current = abs;
-  for (;;) {
-    try {
-      return path.join(await fs.realpath(current), ...missing.reverse());
-    } catch (e) {
-      const code = (e as NodeJS.ErrnoException).code;
-      const parent = path.dirname(current);
-      if ((code !== "ENOENT" && code !== "ENOTDIR") || parent === current) {
-        throw new WorkspaceRootError("the path cannot be resolved inside the workspace root");
-      }
-      missing.push(path.basename(current));
-      current = parent;
-    }
+  let real: string | null;
+  try {
+    real = await fs.realpath(abs);
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    // A loop, a directory that may not be searched or a malformed path is not a missing one.
+    real = code === "ENOENT" || code === "ENOTDIR" ? await physicalPath(abs) : null;
   }
+  if (real === null) {
+    throw new WorkspaceRootError("the path cannot be resolved inside the workspace root");
+  }
+  return real;
 }
 
 /**

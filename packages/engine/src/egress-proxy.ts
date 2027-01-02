@@ -4,8 +4,10 @@
 // with the guard's rules and connects to a checked address itself. It follows no redirect.
 //
 // It listens on 127.0.0.1 on a free port for the life of one browser session and asks for a user
-// name and password made for that session (off with `credentials: false`). Chromium's tunnels (`CONNECT`, for https and WebSockets)
-// carry bytes it does not read; plain HTTP requests are passed on with their end-to-end headers.
+// name and password made for that session. Playwright gives them to proxy challenges only, apart
+// from the credentials a context has for sites. Chromium's tunnels (`CONNECT`, for https and
+// WebSockets) carry bytes the proxy does not read; plain HTTP requests are passed on with their
+// end-to-end headers.
 //
 // An unreachable target ends the connection, so the browser reports a network error as it would
 // without a proxy. A refused target gets an empty 403.
@@ -31,8 +33,6 @@ const ATTEMPT_TIMEOUT_MS = 1000;
 const MAX_HEADER_BYTES = 256 * 1024;
 
 export interface EgressProxyOptions {
-  /** Ask for a per-session user name and password. Default true. */
-  credentials?: boolean;
   /** Default {@link CONNECT_TIMEOUT_MS}. */
   connectTimeoutMs?: number;
   /** Default {@link IDLE_TIMEOUT_MS}. */
@@ -41,7 +41,7 @@ export interface EgressProxyOptions {
 
 export interface EgressProxy {
   /** Playwright's `proxy` launch option. `<-loopback>` sends loopback and link-local hosts here too. */
-  settings: { server: string; bypass: string; username?: string; password?: string };
+  settings: { server: string; bypass: string; username: string; password: string };
   /** Drop every connection and stop listening. */
   close(): Promise<void>;
 }
@@ -158,16 +158,11 @@ export async function startEgressProxy(
 ): Promise<EgressProxy> {
   const connectTimeoutMs = opts.connectTimeoutMs ?? CONNECT_TIMEOUT_MS;
   const idleTimeoutMs = opts.idleTimeoutMs ?? IDLE_TIMEOUT_MS;
-  const login =
-    opts.credentials === false
-      ? undefined
-      : { username: "docsxai", password: randomBytes(24).toString("base64url") };
-  const expected =
-    login &&
-    Buffer.from(
-      `Basic ${Buffer.from(`${login.username}:${login.password}`).toString("base64")}`,
-      "latin1",
-    );
+  const login = { username: "docsxai", password: randomBytes(24).toString("base64url") };
+  const expected = Buffer.from(
+    `Basic ${Buffer.from(`${login.username}:${login.password}`).toString("base64")}`,
+    "latin1",
+  );
   const sockets = new Set<net.Socket>();
   const reported = new Set<string>();
   let closed = false;
@@ -181,7 +176,6 @@ export async function startEgressProxy(
   };
 
   const authorized = (req: http.IncomingMessage): boolean => {
-    if (!expected) return true;
     const given = Buffer.from(req.headers["proxy-authorization"] ?? "", "latin1");
     return given.length === expected.length && timingSafeEqual(given, expected);
   };

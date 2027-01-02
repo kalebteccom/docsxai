@@ -170,10 +170,7 @@ export async function launchPlaywrightSession(
     }
   }
   const { originHeaders, ...contextOptions } = opts.contextOptions ?? {};
-  // Playwright answers proxy and site challenges from one credential slot, so a session with HTTP
-  // credentials gets a proxy without its own.
-  const proxy =
-    guard && (await startEgressProxy(guard, { credentials: !contextOptions.httpCredentials }));
+  const proxy = guard && (await startEgressProxy(guard));
   let browser: Browser;
   try {
     browser = await chromium.launch({

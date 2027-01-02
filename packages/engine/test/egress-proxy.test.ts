@@ -19,7 +19,7 @@ import {
   type HostLookup,
 } from "../src/egress-guard.js";
 import { startEgressProxy, type EgressProxy } from "../src/egress-proxy.js";
-import { launchPlaywrightSession } from "../src/playwright-driver.js";
+import { launchPlaywrightSession, type SessionContextOptions } from "../src/playwright-driver.js";
 
 const tlsDir = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures", "tls");
 
@@ -374,17 +374,16 @@ describe("who may use the proxy", () => {
     expect(appHits).toEqual([]);
   });
 
-  it("makes new credentials for each session, and none when told not to", async () => {
+  it("makes new credentials for each session", async () => {
     proxy = await startEgressProxy({ lookup });
-    const other = await startEgressProxy({ lookup }, { credentials: false });
+    const other = await startEgressProxy({ lookup });
     try {
       expect(proxy.settings.password).toMatch(/^[\w-]{32}$/);
-      expect(other.settings).toEqual({
-        server: expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+$/),
-        bypass: "<-loopback>",
-      });
+      expect(other.settings.password).not.toBe(proxy.settings.password);
       const url = `http://app.test:${portOf(app)}/`;
-      expect((await send(other, url, { anonymous: true })).status).toBe(200);
+      expect((await send(other, url)).status).toBe(200);
+      const borrowed = await send(other, url, { anonymous: true, headers: authOf(proxy) });
+      expect(borrowed.status).toBe(407);
     } finally {
       await other.close();
     }
@@ -533,13 +532,25 @@ describe("launchPlaywrightSession with the guard", () => {
     expect(await isListening(r.launch.proxy!.server)).toBe(false);
   });
 
-  it("gives a session with HTTP credentials a proxy that asks for none", async () => {
+  it("keeps the proxy's credentials apart from a session's HTTP credentials", async () => {
     const httpCredentials = { username: "u", password: "p", origin: "https://app.test" };
+    let seen: Record<string, unknown> = {};
     const r = await launchWith(
       { egressGuard: { lookup }, contextOptions: { httpCredentials } },
-      noBrowser,
+      () =>
+        Promise.resolve({
+          newContext: (o: Record<string, unknown>) => {
+            seen = o;
+            return Promise.reject(new Error("no context"));
+          },
+          close: () => Promise.resolve(),
+        }),
     );
-    expect(Object.keys(r.launch.proxy!)).toEqual(["server", "bypass"]);
+    expect(seen.httpCredentials).toEqual(httpCredentials);
+    expect(r.launch.proxy).toMatchObject({
+      username: "docsxai",
+      password: expect.stringMatching(/^[\w-]{32}$/),
+    });
   });
 
   it("passes no proxy without the guard", async () => {
@@ -561,8 +572,9 @@ try {
 }
 
 describe.skipIf(!chromiumAvailable)("keystone, the guard in a real browser", () => {
-  const open = (egressGuard?: EgressGuardOptions) =>
+  const open = (egressGuard?: EgressGuardOptions, contextOptions?: SessionContextOptions) =>
     launchPlaywrightSession({
+      ...(contextOptions ? { contextOptions } : {}),
       ignoreHTTPSErrors: true,
       environment: { viewport: { width: 400, height: 300 } },
       ...(egressGuard ? { egressGuard } : {}),
@@ -585,6 +597,37 @@ describe.skipIf(!chromiumAvailable)("keystone, the guard in a real browser", () 
       vi.unstubAllEnvs();
     }
     expect(shots[0]!.equals(shots[1]!)).toBe(true);
+  });
+
+  it("answers a site's challenge with the session's credentials and never the proxy's", async () => {
+    const given: Array<string | undefined> = [];
+    const gated = http.createServer((req, res) => {
+      given.push(req.headers.authorization);
+      if (req.headers.authorization) res.end("<h1>In</h1>");
+      else res.writeHead(401, { "www-authenticate": "Basic" }).end("<h1>Out</h1>");
+    });
+    await listen(gated);
+    const origin = `http://app.test:${portOf(gated)}`;
+    try {
+      for (const [login, heading] of [
+        [{ httpCredentials: { username: "u", password: "p", origin } }, "In"],
+        [undefined, "Out"],
+      ] as const) {
+        given.length = 0;
+        const session = await open({ lookup }, login);
+        try {
+          await session.page.goto(origin);
+          expect(await session.page.textContent("h1")).toBe(heading);
+        } finally {
+          await session.close();
+        }
+        const sent = new Set(given.filter((a) => a !== undefined));
+        const own = `Basic ${Buffer.from("u:p").toString("base64")}`;
+        expect([...sent]).toEqual(login ? [own] : []);
+      }
+    } finally {
+      await stop(gated);
+    }
   });
 
   it("loads an https page through a tunnel", async () => {

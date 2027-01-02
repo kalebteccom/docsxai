@@ -305,19 +305,7 @@ export async function initWorkspace(opts: InitWorkspaceOptions): Promise<InitWor
   await fs.writeFile(resolveWorkspacePath(dir, ".gitignore"), ".auth/\n.viewer/\n", "utf8");
   created.push(".gitignore");
 
-  const cfg: WorkspaceConfig = {
-    schema: "docsxai/workspace@1",
-    ...(opts.appUrl ? { app_url: opts.appUrl } : {}),
-    ...(opts.ignoreHttpsErrors ? { ignore_https_errors: true } : {}),
-    created_at: new Date().toISOString(),
-  };
-  await fs.writeFile(
-    resolveWorkspacePath(dir, WORKSPACE_CONFIG_FILE),
-    JSON.stringify(cfg, null, 2) + "\n",
-    "utf8",
-  );
-  created.push(WORKSPACE_CONFIG_FILE);
-
+  // Before the config: when this write fails, an existing workspace keeps its app URL.
   if (auth === "manual-capture") {
     const descriptor = {
       schema: "docsxai/auth-strategy@1",
@@ -335,13 +323,22 @@ export async function initWorkspace(opts: InitWorkspaceOptions): Promise<InitWor
         },
       },
     };
-    await fs.writeFile(
-      resolveWorkspacePath(dir, "auth", "strategy.yaml"),
-      stringifyYaml(descriptor, { lineWidth: 100 }),
-      "utf8",
-    );
-    created.push("auth/strategy.yaml");
+    await fs.writeFile(descriptorPath, stringifyYaml(descriptor, { lineWidth: 100 }), "utf8");
   }
+
+  const cfg: WorkspaceConfig = {
+    schema: "docsxai/workspace@1",
+    ...(opts.appUrl ? { app_url: opts.appUrl } : {}),
+    ...(opts.ignoreHttpsErrors ? { ignore_https_errors: true } : {}),
+    created_at: new Date().toISOString(),
+  };
+  await fs.writeFile(
+    resolveWorkspacePath(dir, WORKSPACE_CONFIG_FILE),
+    JSON.stringify(cfg, null, 2) + "\n",
+    "utf8",
+  );
+  created.push(WORKSPACE_CONFIG_FILE);
+  if (auth === "manual-capture") created.push("auth/strategy.yaml");
 
   await fs.writeFile(resolveWorkspacePath(dir, SAMPLE_FLOW_PATH), SAMPLE_FLOW, "utf8");
   created.push(SAMPLE_FLOW_PATH);

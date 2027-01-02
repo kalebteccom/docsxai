@@ -30,6 +30,7 @@ export * from "./run-auth.js";
 export * from "./playwright-instrumented-browser.js";
 export * from "./style.js";
 export * from "./workspace.js";
+export { physicalPath } from "./physical-path.js";
 export * from "./zip.js";
 export * from "./plugins/types.js";
 export * from "./plugins/manifest.js";
