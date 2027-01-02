@@ -23,16 +23,27 @@ The token comes from the environment, never from config or the repo. The publish
 
 Passed as the publisher's `config`:
 
-| Key                | Required | Meaning                                                                                  |
-| ------------------ | -------- | ---------------------------------------------------------------------------------------- |
-| `space_id`         | yes      | Id of the GitBook space the pages go into.                                               |
-| `base_url`         | no       | `https://api.gitbook.com/v1`, the only value accepted. See the allowlist below.          |
-| `parent_page_id`   | no       | Page the new pages are created under. Without it they sit at the top level of the space. |
-| `title_prefix`     | no       | Prepended to every page title, e.g. `"[Docs] "`.                                         |
-| `force`            | no       | `true` writes every page and screenshot even when the manifest says it is unchanged.     |
-| `manifest_page_id` | no       | Id of the manifest page. Picks one when two pages carry the manifest title.              |
+| Key                | Required | Meaning                                                                                     |
+| ------------------ | -------- | ------------------------------------------------------------------------------------------- |
+| `space_id`         | yes      | Id of the GitBook space the pages go into.                                                  |
+| `base_url`         | no       | `https://api.gitbook.com/v1`, the only value accepted. See the allowlist below.             |
+| `parent_page_id`   | no       | Page the new pages are created under. Without it they sit at the top level of the space.    |
+| `title_prefix`     | no       | Prepended to every page title, e.g. `"[Docs] "`.                                            |
+| `force`            | no       | `true` writes every page and screenshot even when the manifest says it is unchanged.        |
+| `manifest_page_id` | no       | Id of the manifest page. Picks one when two pages carry the manifest title.                 |
+| `project`          | no       | Name of the project this target belongs to, 1 to 100 characters. See "One target per pack". |
 
 `base_url` is pinned: `https` on `api.gitbook.com`, default port, path `/v1`, no credentials, query or fragment. Anything else fails before the first request, so the token cannot be sent to another host through config. Plain `http` on a loopback host is accepted only through a constructor option of `createGitBookPublisher` that tests use against the fake server. Config cannot set it. Capabilities gate which plugins load and are a review signal, not a network sandbox.
+
+## One target per pack
+
+Give each doc pack its own space or `parent_page_id`. Two packs on one target share a manifest page, and sections with the same name overwrite each other. Set `project` to a name for the pack to have the plugin check it. The name is stored in the manifest (`docsxai/gitbook-manifest@1`, field `project`), and every push compares it exactly:
+
+- The manifest names another project, or `project` is not set: the push is refused before any write, also with `force`. The message is `gitbook: this target belongs to project "<a>", set config.project to "<a>" or publish somewhere else`.
+- The manifest names no project and `project` is set: the push writes the name into the manifest, even when no page changed. Do this from the pack that already publishes there, because the first name wins.
+- Neither names one: nothing is checked.
+
+To rename a project or hand a target over, edit the `project` value in the manifest page. A manifest whose `project` is not 1 to 100 characters on one line counts as unreadable and stops the push. A plugin version without this option ignores the field and drops it on its next manifest write.
 
 ## Design decisions
 
@@ -42,15 +53,15 @@ Passed as the publisher's `config`:
 
 **Markdown with the title in frontmatter.** Each document is rendered from the ADF projection with the same subset the engine reads (paragraphs, headings, lists, code, bold, emphasis, links). The title goes in YAML frontmatter and in the `title` field of the change. GitBook documents that frontmatter and a leading heading win over the `title` field, so there is one source. Text is escaped so GitBook syntax (`{% %}` tags, tables, HTML) cannot enter through step copy, links are kept only when http, https or mailto (the target is percent-encoded, so a parenthesis or space cannot end the link), headings, list items, titles and alt text stay on one line, and code is fenced with more backticks than it contains.
 
-**Images as inline files.** `insert_files` takes inline bytes (`base64`, at most 1 MB) or a public `url` that GitBook fetches. The plugin sends bytes only, so it never needs a public URL for a screenshot and egress stays on `api.gitbook.com`. A page refers to a file in the same batch as `![alt](./<ref>)`, and GitBook resolves the reference to the file id when it applies the batch. A screenshot over 700,000 bytes (about 933,000 base64 characters, under the limit whichever way GitBook counts the megabyte) is left out: the push names it in the result's `warnings` and the page shows the caption `Screenshot not uploaded: <name>`. At most 4 MiB of screenshots go with one page (one content batch), the rest are left out the same way. A page whose markdown is over 1 MiB is refused with an error that names the section. The larger uploads GitBook supports go through `POST /orgs/{id}/storage/upload`, a signed URL on a storage host, which would need a second egress host. That route is not used.
+**Images as inline files.** `insert_files` takes inline bytes (`base64`, at most 1 MB) or a public `url` that GitBook fetches. The plugin sends bytes only, so it never needs a public URL for a screenshot and egress stays on `api.gitbook.com`. A page refers to a file in the same batch as `![alt](./<ref>)`, and GitBook resolves the reference to the file id when it applies the batch. A screenshot over 700,000 bytes (about 933,000 base64 characters, under the limit whichever way GitBook counts the megabyte) is left out: the push names it in the result's `warnings` and the page shows the caption `Screenshot not uploaded: <name>`. GitBook takes at most 20 files per `insert_files` change and 50 changes per batch, so a page's screenshots go in several changes of up to 20, all in the batch that writes the page. At most 4 MiB and 980 screenshots go with one page, the rest are left out the same way. A page whose markdown is over 1 MiB is refused with an error that names the section. The larger uploads GitBook supports go through `POST /orgs/{id}/storage/upload`, a signed URL on a storage host, which would need a second egress host. That route is not used.
 
-**Idempotency through a manifest page.** GitBook pages carry no field for arbitrary data (`description` is public SEO text). So the plugin keeps one page titled `docsxai manifest` next to the pages it publishes. It is created `hidden`, `noIndex` and `noRobotsIndex`, so it is out of the navigation and search. A hidden page is still reachable by URL in a public space. Its body is a fenced `json` block (`docsxai/gitbook-manifest@1`) with, per section, the page id and the sha256 of what the plugin sent: the title, slug, parent, rendered markdown and the sha256 of every screenshot read. The manifest page is written in the same change request as the pages, so one merge lands both. Pages are found by id, so a renamed page keeps its identity. A page deleted in GitBook is noticed on the next push (the id is not in the space's page list) and created again, with a warning.
+**Idempotency through a manifest page.** GitBook pages carry no field for arbitrary data (`description` is public SEO text). So the plugin keeps one page titled `docsxai manifest` next to the pages it publishes. It is created `hidden`, `noIndex` and `noRobotsIndex`, so it is out of the navigation and search. A hidden page is still reachable by URL in a public space. Its body is a fenced `json` block (`docsxai/gitbook-manifest@1`) with, per section, the page id and the sha256 of what the plugin sent: the title, the slug the section asks for, parent, rendered markdown and the sha256 of every screenshot read. The manifest page is written in the same change request as the pages, so one merge lands both. Pages are found by id, so a renamed page keeps its identity. A page deleted in GitBook is noticed on the next push (the id is not in the space's page list) and created again, with a warning.
 
 The manifest page is visible in the space's page tree. Deleting it makes the next push create every page again. A manifest page that does not parse as a docsxai manifest stops the push with an error, so a hand-edited state page never makes the plugin start over and duplicate every page. A single damaged entry is repaired and logged (at most 20 named, the rest counted): its page id is kept, so it costs one update. Two entries that name one page id keep the first and drop the later, which then gets a page of its own. A projection with two sections that map to one slug (`Login` and `login`, `a b` and `a_b`), a section whose slug is `docsxai-manifest`, or a page title equal to `docsxai manifest` is refused before any request.
 
 ## Layout
 
-For `single` mode: one page with all flows and the images. For `page-tree` mode: a page for the overview and one per flow, all as siblings under `parent_page_id` (or the top level). The result's `pages[]` entries carry `section`, `id` (the page id), `url` (`urls.app` of the page, read from the page list after the merge, `https://app.gitbook.com/...` only) and `action` (`created`, `updated`, `unchanged`). Pages the plugin created earlier and the projection no longer contains are left in place. The slug of a page is its section name, lower-cased. It is set on creation and not changed by an update, so URLs stay stable.
+For `single` mode: one page with all flows and the images. For `page-tree` mode: a page for the overview and one per flow, all as siblings under `parent_page_id` (or the top level). The result's `pages[]` entries carry `section`, `id` (the page id), `url` (`urls.app` of the page, read from the page list after the merge, `https://app.gitbook.com/...` only) and `action` (`created`, `updated`, `unchanged`). Pages the plugin created earlier and the projection no longer contains are left in place. The slug of a page is its section name, lower-cased. GitBook rejects a slug that a sibling already has, and both pages and groups hold slugs (links hold none). When one next to the new page has the slug, the page gets the first free one of `checkout-2`, `checkout-3` and so on, and a slug another section of the same push asks for counts as taken. The manifest page follows the same rule. A slug is set on creation and not changed by an update, so URLs stay stable, and a suffix does not affect the content hash.
 
 ## Hardening
 
@@ -69,6 +80,7 @@ Checked against GitBook's published OpenAPI document (`https://api.gitbook.com/o
 
 - The batch endpoint documents `compat=true` as today's default, with `compat=false` returning the touched pages. The plugin always sends `compat=false` and reads `changes[]` (`created_page`, `updated_page`, each with `page.id`). If GitBook flips the default or drops the parameter, the page id of a new page is not found and the push fails with an error that names the section.
 - Whether GitBook keeps the frontmatter `title` as the page title and strips the block from the stored body, and whether a leading heading in the body is treated as a second title.
+- Whether GitBook compares slugs by letter case. The plugin treats two slugs that differ only in case as the same.
 - The `1 MB` cap on `insert_files` `base64`: counted on the encoded or the decoded bytes. The plugin stays under both readings. A screenshot that GitBook still refuses fails the push.
 - Whether a re-sent screenshot with an existing file name makes a second file or replaces the first. The plugin sends a page's screenshots again whenever the page changes, so superseded files can pile up in the space.
 - Whether `![alt](./<ref>)` resolves a reference that has no extension, and whether a ref can collide with an existing page path. Refs are `docsxai-img-<n>`.
@@ -80,7 +92,7 @@ Checked against GitBook's published OpenAPI document (`https://api.gitbook.com/o
 
 ## Tests
 
-`pnpm test` (after `pnpm -r build`, because the runtime-load test resolves the built package through the engine's real `resolvePlugins`). The suite runs an in-process fake GitBook server on loopback, with no real network and no credentials. It asserts: a second push of the same pack performs zero writes and opens no change request; a changed page is updated in place with one change request; screenshots arrive byte for byte and are linked by file id; an oversized screenshot is named and left out; the token never appears in logs, errors, results or stored pages; the capability declaration is exactly `["egress:api.gitbook.com"]`; the base URL allowlist; redirects on writes are refused; responses over the cap are refused; a failed batch archives the change request and leaves the space as it was; and attachment reads stay in the workspace.
+`pnpm test` (after `pnpm -r build`, because the runtime-load test resolves the built package through the engine's real `resolvePlugins`). The suite runs an in-process fake GitBook server on loopback, with no real network and no credentials. It asserts: a second push of the same pack performs zero writes and opens no change request; a changed page is updated in place with one change request; screenshots arrive byte for byte and are linked by file id; an oversized screenshot is named and left out; 21 screenshots of one page arrive in one batch; a slug a sibling has gets a suffix; a push for another `project` is refused before any write; the token never appears in logs, errors, results or stored pages; the capability declaration is exactly `["egress:api.gitbook.com"]`; the base URL allowlist; redirects on writes are refused; responses over the cap are refused; a failed batch archives the change request and leaves the space as it was; and attachment reads stay in the workspace.
 
 ## License
 

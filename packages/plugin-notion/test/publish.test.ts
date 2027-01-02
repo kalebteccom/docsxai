@@ -30,6 +30,7 @@ import {
   manifestBlocks,
   parseManifestText,
 } from "../src/manifest.js";
+import { MAX_NESTED_DEPTH, MAX_NESTED_LISTINGS } from "../src/nested-pages.js";
 import {
   type NotionBlock,
   adfToBlocks,
@@ -434,6 +435,29 @@ describe("notion publisher: images", () => {
     expect(lines.some((l) => l.includes("was not published"))).toBe(true);
   });
 
+  it('refuses screenshots "x y.png" and "x-y.png" on one page before any request', async () => {
+    const dir = await makeWorkspace();
+    const projection = await projectDocPackToAdf({ workspaceDir: dir, options: PAGE_TREE });
+    const checkout = projection.documents[1]!;
+    const login = projection.documents[2]!;
+    checkout.attachments = [
+      { ...checkout.attachments[0]!, fileName: "x y.png" },
+      { ...login.attachments[0]!, fileName: "x-y.png" },
+    ];
+    await expect(publishWith(dir, projection)).rejects.toThrow(
+      'section "checkout" has screenshots "x y.png" and "x-y.png", which both upload as "x-y.png"',
+    );
+    expect(server.requests).toEqual([]);
+  });
+
+  it("takes one screenshot listed twice on a page", async () => {
+    const dir = await makeWorkspace();
+    const projection = await projectDocPackToAdf({ workspaceDir: dir, options: PAGE_TREE });
+    const checkout = projection.documents[1]!;
+    checkout.attachments = [checkout.attachments[0]!, { ...checkout.attachments[0]! }];
+    expect((await publishWith(dir, projection)).ok).toBe(true);
+  });
+
   it("uploads nothing for a screenshot the page does not use", async () => {
     const dir = await makeWorkspace();
     const projection = await projectDocPackToAdf({ workspaceDir: dir });
@@ -673,8 +697,8 @@ describe("notion publisher: redirects", () => {
     try {
       server.redirectWritesTo = `${other.baseUrl}/pages`;
       const dir = await makeWorkspace();
-      const projection = await projectDocPackToAdf({ workspaceDir: dir });
-      await expect(publishWith(dir, projection)).rejects.toThrow(/POST .* failed/);
+      const projection = sectionsProjection([["checkout", "Checkout"]]);
+      await expect(publishWith(dir, projection)).rejects.toThrow(/POST \/pages failed/);
       expect(other.authHeaders).toEqual([]);
       expect(other.pages.size).toBe(0);
     } finally {
@@ -686,11 +710,9 @@ describe("notion publisher: redirects", () => {
     const other = await startFakeNotion(TOKEN);
     try {
       const dir = await makeWorkspace();
-      const projection = await projectDocPackToAdf({ workspaceDir: dir });
-      await publishWith(dir, projection);
+      await publishWith(dir, sectionsProjection([["checkout", "Checkout"]]));
 
-      await fs.writeFile(path.join(dir, "docs", "checkout", "step-1.md"), "New copy.\n", "utf8");
-      const changed = await projectDocPackToAdf({ workspaceDir: dir });
+      const changed = sectionsProjection([["checkout", "New copy"]]);
       server.redirectWritesTo = `${other.baseUrl}/pages/${randomUUID()}`;
       await expect(publishWith(dir, changed)).rejects.toThrow(/PATCH .* failed/);
       expect(other.authHeaders).toEqual([]);
@@ -751,6 +773,25 @@ describe("notion publisher: rate limits", () => {
     expect(server.pages.size).toBe(0);
   });
 
+  it("treats a 529 like a 429: waits for its Retry-After, and gives up after 5 retries", async () => {
+    const waits: number[] = [];
+    const sleep = async (ms: number) => void waits.push(ms);
+    const dir = await makeWorkspace();
+    const projection = await projectDocPackToAdf({ workspaceDir: dir });
+    server.busyStatus = 529;
+    server.rateLimited.set("POST /v1/pages", 2);
+    const run = await publishWith(dir, projection, {}, { sleep });
+    expect(run.pages.map((p) => p.action)).toEqual(["created"]);
+    expect(waits).toEqual([1000, 1000]);
+
+    waits.length = 0;
+    server.rateLimited.set("POST /v1/file_uploads", 100);
+    await expect(publishWith(dir, projection, { force: true }, { sleep })).rejects.toThrow(
+      /POST \/file_uploads returned HTTP 529/,
+    );
+    expect(waits).toHaveLength(5);
+  });
+
   it("spaces requests out, never by more than the configured interval", async () => {
     const waits: number[] = [];
     const dir = await makeWorkspace();
@@ -781,25 +822,268 @@ describe("notion publisher: timeouts and partial failures", () => {
     expect(server.writes).toBe(0);
   });
 
-  it("a stalled upload leaves a redo marker, and the next push finishes the page in place", async () => {
+  /** A published pack and the projection of a later version of it. */
+  async function publishedThenChanged(dir: string) {
+    const first = await publishWith(dir, await projectDocPackToAdf({ workspaceDir: dir }));
+    await fs.writeFile(path.join(dir, "docs", "checkout", "step-1.md"), "New copy.\n", "utf8");
+    const changed = await projectDocPackToAdf({ workspaceDir: dir });
+    return { pageId: first.pages[0]!.id, changed };
+  }
+
+  it("a stalled upload creates no page, and the next push creates it", async () => {
     const dir = await makeWorkspace();
     const projection = await projectDocPackToAdf({ workspaceDir: dir });
     server.stall = ["POST /v1/file_uploads/{id}/send"];
     await expect(publishWith(dir, projection, {}, FAST)).rejects.toThrow(
       /POST \/file_uploads\/\{id\}\/send timed out after 300 ms/,
     );
-    const pageId = [...server.pages.values()].find((p) => p.title !== MANIFEST_TITLE)!.id;
-    expect(readManifest().pages["index"]).toMatchObject({ pageId, sha256: "" });
+    expect(server.pages.size).toBe(0);
 
     server.stall = [];
     const run2 = await publishWith(dir, projection);
+    expect(run2.pages.map((p) => p.action)).toEqual(["created"]);
+    expect(server.pages.size).toBe(2);
+  });
+
+  it("a refused upload leaves the old page and its manifest entry as they were", async () => {
+    const dir = await makeWorkspace();
+    const { pageId, changed } = await publishedThenChanged(dir);
+    const blocks = server.children(pageId).map((b) => b.id);
+    const manifest = manifestText(manifestPage().id);
+    const writes = server.writes;
+
+    server.refused.set("POST /v1/file_uploads", 1);
+    await expect(publishWith(dir, changed, { title_prefix: "[New] " })).rejects.toThrow(
+      /POST \/file_uploads returned HTTP 400/,
+    );
+    expect(server.writes).toBe(writes);
+    expect(server.children(pageId).map((b) => b.id)).toEqual(blocks);
+    expect(server.pages.get(pageId)!.title).not.toContain("[New]");
+    expect(manifestText(manifestPage().id)).toBe(manifest);
+
+    const again = await publishWith(dir, changed);
+    expect(again.pages.map((p) => [p.id, p.action])).toEqual([[pageId, "updated"]]);
+    expect(blockTexts(pageId).join("\n")).toContain("New copy.");
+  });
+
+  it("rewrites a page in order: uploads, title, deletes, append", async () => {
+    const dir = await makeWorkspace();
+    const { changed } = await publishedThenChanged(dir);
+    server.requests.length = 0;
+    await publishWith(dir, changed);
+    const at = [
+      server.requests.lastIndexOf("POST /v1/file_uploads/{id}/send"),
+      server.requests.indexOf("PATCH /v1/pages/{id}"),
+      server.requests.indexOf("DELETE /v1/blocks/{id}"),
+      server.requests.indexOf("PATCH /v1/blocks/{id}/children"),
+    ];
+    expect(at[0]).toBeGreaterThanOrEqual(0);
+    expect(at).toEqual([...at].sort((a, b) => a - b));
+  });
+
+  it.each(["PATCH /v1/pages/{id}", "DELETE /v1/blocks/{id}", "PATCH /v1/blocks/{id}/children"])(
+    "a rewrite that fails at %s leaves a redo marker, and the next push finishes the page in place",
+    async (route) => {
+      const dir = await makeWorkspace();
+      const { pageId, changed } = await publishedThenChanged(dir);
+      server.refused.set(route, 1);
+      await expect(publishWith(dir, changed)).rejects.toThrow(/returned HTTP 400/);
+      expect(readManifest().pages["index"]).toMatchObject({ pageId, sha256: "" });
+
+      const run2 = await publishWith(dir, changed);
+      expect(run2.pages.map((p) => [p.id, p.action])).toEqual([[pageId, "updated"]]);
+      expect(readManifest().pages["index"]!.sha256).toMatch(/^[0-9a-f]{64}$/);
+      expect(blockTexts(pageId).filter((t) => t.includes("New copy."))).toHaveLength(1);
+
+      const settled = server.writes;
+      const run3 = await publishWith(dir, changed);
+      expect(run3.pages.map((p) => p.action)).toEqual(["unchanged"]);
+      expect(server.writes).toBe(settled);
+    },
+  );
+
+  it("a new page whose append fails leaves a redo marker, and the next push fills it", async () => {
+    const dir = await makeWorkspace();
+    const projection = await projectDocPackToAdf({ workspaceDir: dir });
+    server.refused.set("PATCH /v1/blocks/{id}/children", 1);
+    await expect(publishWith(dir, projection)).rejects.toThrow(/returned HTTP 400/);
+    const pageId = [...server.pages.values()].find((p) => p.title !== MANIFEST_TITLE)!.id;
+    expect(readManifest().pages["index"]).toMatchObject({ pageId, sha256: "" });
+    const run2 = await publishWith(dir, projection);
     expect(run2.pages.map((p) => [p.id, p.action])).toEqual([[pageId, "updated"]]);
-    expect(readManifest().pages["index"]!.sha256).toMatch(/^[0-9a-f]{64}$/);
+  });
+});
+
+describe("notion publisher: nested pages", () => {
+  const version = (title: string) => sectionsProjection([["checkout", title]]);
+
+  /** Puts one block straight into the fake, inside a page or another block. */
+  function nest(parentId: string, type: string): string {
+    const id = randomUUID();
+    server.blocks.set(id, { id, parentId, type, archived: false, body: {} });
+    return id;
+  }
+
+  async function rewrite(dir: string): Promise<string[]> {
+    const { log, lines } = capture();
+    const run = await createNotionPublisher(LOOPBACK).publish(makeCtx(dir, version("New"), log));
+    expect(run.pages.map((p) => p.action)).toEqual(["updated"]);
+    return lines.filter((l) => l.includes("so it stays on the page"));
+  }
+
+  it("keeps a block that holds a page or a database at any level, and deletes the others", async () => {
+    const dir = await makeWorkspace();
+    const pageId = (await publishWith(dir, version("Old"))).pages[0]!.id;
+    const toggle = nest(pageId, "toggle");
+    const notes = seedPage("Team notes", toggle);
+    const columns = nest(pageId, "column_list");
+    const database = nest(nest(columns, "column"), "child_database");
+    const callout = nest(pageId, "callout");
+    nest(callout, "paragraph");
+
+    const warnings = await rewrite(dir);
+    expect(notes.archived).toBe(false);
+    expect(server.blocks.get(database)!.archived).toBe(false);
+    expect(server.blocks.get(callout)!.archived).toBe(true);
+    expect(server.children(pageId).map((b) => b.type)).toEqual([
+      "toggle",
+      "column_list",
+      "paragraph",
+    ]);
+    expect(blockTexts(pageId).at(-1)).toBe("New");
+    expect(warnings).toEqual([
+      `page ${pageId}: toggle block ${toggle} holds a nested page or database, so it stays on the page`,
+      `page ${pageId}: column_list block ${columns} holds a nested page or database, so it stays on the page`,
+    ]);
+  });
+
+  it("keeps containers when the list needs more than one page", async () => {
+    const dir = await makeWorkspace();
+    const pageId = (await publishWith(dir, version("Old"))).pages[0]!.id;
+    const toggles = [nest(pageId, "toggle"), nest(pageId, "toggle")];
+    for (const toggle of toggles) seedPage("Team notes", toggle);
+    const last = nest(pageId, "paragraph");
+    server.listPageSize = 1;
+    expect(await rewrite(dir)).toHaveLength(2);
+    expect(toggles.map((id) => server.blocks.get(id)!.archived)).toEqual([false, false]);
+    expect(server.blocks.get(last)!.archived).toBe(true);
+  });
+
+  it("asks nothing about blocks without children", async () => {
+    const dir = await makeWorkspace();
+    await publishWith(dir, version("Old"));
+    server.requests.length = 0;
+    expect(await rewrite(dir)).toEqual([]);
+    // the parent, the manifest page, then one listing each to clear the page and the manifest page
+    expect(server.requests.filter((r) => r === "GET /v1/blocks/{id}/children")).toHaveLength(4);
+  });
+
+  it("keeps a block nested deeper than it looks", async () => {
+    const dir = await makeWorkspace();
+    const pageId = (await publishWith(dir, version("Old"))).pages[0]!.id;
+    const chain = (length: number): string => {
+      const top = nest(pageId, "toggle");
+      let inner = top;
+      for (let i = 1; i < length; i++) inner = nest(inner, "toggle");
+      return top;
+    };
+    const shallow = chain(MAX_NESTED_DEPTH);
+    const deep = chain(MAX_NESTED_DEPTH + 2);
+    const warnings = await rewrite(dir);
+    expect(server.blocks.get(shallow)!.archived).toBe(true);
+    expect(server.blocks.get(deep)!.archived).toBe(false);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain("is nested too deep to check for pages");
+  });
+
+  it("keeps a block it cannot check within the listing limit", async () => {
+    const dir = await makeWorkspace();
+    const pageId = (await publishWith(dir, version("Old"))).pages[0]!.id;
+    const toggle = nest(pageId, "toggle");
+    for (let i = 0; i <= MAX_NESTED_LISTINGS; i++) nest(toggle, "paragraph");
+    server.listPageSize = 1;
+    const warnings = await rewrite(dir);
+    expect(server.blocks.get(toggle)!.archived).toBe(false);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain("could not be checked for nested pages within the limit");
+  });
+});
+
+describe("notion publisher: project", () => {
+  const sections = sectionsProjection([["checkout", "Checkout"]]);
+
+  it("refuses a push for another project or for none before any write, forced or not", async () => {
+    const dir = await makeWorkspace();
+    await publishWith(dir, sections, { project: "Shop docs" });
+    expect(readManifest().project).toBe("Shop docs");
+    const writes = server.writes;
+    for (const extra of [{ project: "Admin docs" }, { project: "Admin docs", force: true }, {}]) {
+      await expect(publishWith(dir, sections, extra)).rejects.toThrow(
+        'notion: this target belongs to project "Shop docs", set config.project to "Shop docs" or publish somewhere else',
+      );
+    }
+    expect(server.writes).toBe(writes);
+
+    const same = await publishWith(dir, sections, { project: "Shop docs" });
+    expect(same.pages.map((p) => p.action)).toEqual(["unchanged"]);
+    expect(server.writes).toBe(writes);
+  });
+
+  it("gives a target without a project the configured one, even when no page changed", async () => {
+    const dir = await makeWorkspace();
+    await publishWith(dir, sections);
+    const before = readManifest();
+    expect(before.project).toBeUndefined();
+    expect(manifestText(manifestPage().id)).not.toContain('"project"');
+    const writes = server.writes;
+
+    const run = await publishWith(dir, sections, { project: "Shop docs" });
+    expect(run.pages.map((p) => p.action)).toEqual(["unchanged"]);
+    expect(server.writes - writes).toBe(3); // the manifest page: 2 blocks deleted, 1 append
+    expect(readManifest().project).toBe("Shop docs");
+    expect(readManifest().pages).toEqual(before.pages);
 
     const settled = server.writes;
-    const run3 = await publishWith(dir, projection);
-    expect(run3.pages.map((p) => p.action)).toEqual(["unchanged"]);
+    await publishWith(dir, sections, { project: "Shop docs" });
     expect(server.writes).toBe(settled);
+  });
+
+  it("does not claim a target with a push that failed before it wrote a page", async () => {
+    const dir = await makeWorkspace();
+    const projection = await projectDocPackToAdf({ workspaceDir: dir });
+    await publishWith(dir, projection);
+    const writes = server.writes;
+    server.refused.set("POST /v1/file_uploads", 1);
+    await expect(
+      publishWith(dir, projection, { project: "Shop docs", force: true }),
+    ).rejects.toThrow(/HTTP 400/);
+    expect(server.writes).toBe(writes);
+    expect(readManifest().project).toBeUndefined();
+  });
+
+  it("parseConfig takes 1 to 100 characters on one line", () => {
+    const project = (value: unknown) =>
+      parseConfig({ parent_page_id: randomUUID(), project: value }).project;
+    expect(project("Shop docs")).toBe("Shop docs");
+    expect(project("x".repeat(100))).toHaveLength(100);
+    expect(project(undefined)).toBeUndefined();
+    for (const bad of ["", " ", "x".repeat(101), " a", "a\nb", "a\u2028b", 7, null]) {
+      expect(() => project(bad)).toThrow(/config\.project must be 1 to 100 characters/);
+    }
+  });
+
+  it("reads a manifest with a field it does not know, and refuses an unusable project", () => {
+    const parse = (extra: Record<string, unknown>) =>
+      parseManifestText(
+        JSON.stringify({ schema: MANIFEST_SCHEMA, pages: {}, ...extra }),
+        () => {},
+        "t",
+      );
+    expect(parse({ later: { a: 1 } })).toEqual(emptyManifest());
+    expect(parse({ project: "a" }).project).toBe("a");
+    for (const project of ["", 7, null]) {
+      expect(() => parse({ project })).toThrow("is not a docsxai manifest");
+    }
   });
 });
 

@@ -3,8 +3,10 @@
 // The bearer token goes in the Authorization header and nowhere else; every error message passes
 // through the `mask` callback before it leaves this module. Redirects are refused, so the token
 // never follows a Location header to another host. Notion allows about 3 requests a second per
-// connection: calls are spaced out, and a 429 is retried after its `Retry-After`, a bounded
-// number of times.
+// connection: calls are spaced out, and a 429 (rate limited) or 529 (overloaded) is retried after
+// its `Retry-After`, a bounded number of times.
+
+import { isPageBlock, MAX_NESTED_LISTINGS, reasonToKeep } from "./nested-pages.js";
 
 export const DEFAULT_NOTION_URL = "https://api.notion.com/v1";
 export const NOTION_HOST = "api.notion.com";
@@ -22,7 +24,7 @@ const MAX_ERROR_BYTES = 64 * 1024;
 export const API_TIMEOUT_MS = 30_000;
 /** Longest a file upload may take. */
 export const UPLOAD_TIMEOUT_MS = 120_000;
-/** Retries of a request Notion answered with 429. */
+/** Retries of a request Notion answered with 429 or 529. */
 export const MAX_RETRIES = 5;
 /** Longest a single wait before a retry, whatever `Retry-After` says. */
 export const MAX_RETRY_WAIT_MS = 30_000;
@@ -163,6 +165,8 @@ export interface NotionPage {
 export interface NotionChild {
   id: string;
   type: string;
+  /** Notion reports blocks nested in this one. */
+  hasChildren: boolean;
   /** Title of a `child_page` block. */
   childTitle?: string;
   /** Text of a `code` block. */
@@ -214,6 +218,7 @@ function asChild(value: unknown): NotionChild | null {
   return {
     id,
     type,
+    hasChildren: value["has_children"] === true,
     ...(type === "child_page" && isObject(body) && typeof body["title"] === "string"
       ? { childTitle: body["title"] }
       : {}),
@@ -298,8 +303,9 @@ export class NotionClient {
         }
         throw new Error(this.mask(`notion: ${method} ${label} failed: ${(e as Error).message}`));
       }
-      if (res.status !== 429 || attempt >= MAX_RETRIES) return res;
-      // Notion rejected the request unprocessed, so repeating a write is safe.
+      const busy = res.status === 429 || res.status === 529;
+      if (!busy || attempt >= MAX_RETRIES) return res;
+      // Notion documents both for a repeat of any request, writes included.
       const wait = this.retryWait(res.headers.get("retry-after"), attempt);
       await res.body?.cancel().catch(() => undefined);
       await this.sleep(wait);
@@ -421,23 +427,31 @@ export class NotionClient {
 
   /**
    * Deletes the content blocks of a page. A `child_page` or `child_database` block is a page
-   * somebody nested under it, so those stay.
+   * somebody nested under it, so those stay, and so does a block that holds one at any level or
+   * that could not be checked for one (see nested-pages.ts). `warn` names each block kept that way.
    */
-  async clearChildren(id: string): Promise<void> {
-    const gone = new Set<string>();
+  async clearChildren(id: string, warn: (message: string) => void): Promise<void> {
+    const handled = new Set<string>();
+    const budget = { listings: MAX_NESTED_LISTINGS };
+    const list = (block: string, from?: string) => this.listChildren(block, from);
     const seenCursors = new Set<string>();
     let cursor: string | undefined;
     for (let round = 0; round < MAX_CLEAR_ROUNDS; round++) {
       const { children, next } = await this.listChildren(id, cursor);
-      const fresh = children.filter(
-        (c) => !gone.has(c.id) && c.type !== "child_page" && c.type !== "child_database",
-      );
-      for (const child of fresh) {
+      let deleted = false;
+      for (const child of children) {
+        if (handled.has(child.id) || isPageBlock(child)) continue;
+        handled.add(child.id);
+        const reason = await reasonToKeep(list, child, budget);
+        if (reason !== null) {
+          warn(`page ${id}: ${child.type} block ${child.id} ${reason}, so it stays on the page`);
+          continue;
+        }
         await this.deleteBlock(child.id);
-        gone.add(child.id);
+        deleted = true;
       }
       if (next === null) return;
-      if (fresh.length > 0) {
+      if (deleted) {
         // Blocks were removed, so restart from the front so offset-based cursors do not skip
         // shifted items; clear seenCursors because the shrunk list can reuse the same cursor.
         seenCursors.clear();

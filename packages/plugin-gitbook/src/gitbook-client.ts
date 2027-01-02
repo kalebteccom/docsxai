@@ -139,6 +139,8 @@ export interface LivePage {
   id: string;
   title: string;
   type: string;
+  /** Slug among the siblings. GitBook reports one for documents and groups, none for links. */
+  slug?: string;
   appUrl?: string;
   pages: LivePage[];
 }
@@ -420,6 +422,7 @@ function readPages(items: unknown[], depth: number, budget: { left: number }): L
       id,
       title: typeof item["title"] === "string" ? item["title"] : "",
       type: typeof item["type"] === "string" ? item["type"] : "",
+      ...(typeof item["slug"] === "string" ? { slug: item["slug"] } : {}),
       ...(isGitBookAppUrl(appUrl) ? { appUrl } : {}),
       pages: children,
     });

@@ -7,6 +7,7 @@ import {
   type GitBookUrlOptions,
   ID_PATTERN,
 } from "./gitbook-client.js";
+import { isProjectName } from "./manifest.js";
 
 export interface GitBookPublishConfig {
   /** Space the pages go into. */
@@ -24,6 +25,8 @@ export interface GitBookPublishConfig {
   force?: boolean;
   /** Id of the manifest page; skips the search that finds it by title. */
   manifest_page_id?: string;
+  /** Project the target belongs to. A push is refused when the manifest names another one. */
+  project?: string;
 }
 
 function optionalString(raw: Record<string, unknown>, key: string): string | undefined {
@@ -48,6 +51,12 @@ export function parseConfig(
   if (!space) throw new Error("gitbook: config.space_id is required");
   const parent = optionalId(raw, "parent_page_id");
   const manifest = optionalId(raw, "manifest_page_id");
+  const project = Object.hasOwn(raw, "project") ? raw["project"] : undefined;
+  if (project !== undefined && !isProjectName(project)) {
+    throw new Error(
+      "gitbook: config.project must be 1 to 100 characters on one line, with no space at either end",
+    );
+  }
   const prefix = singleLine(optionalString(raw, "title_prefix") ?? "");
   return {
     space_id: space,
@@ -56,6 +65,7 @@ export function parseConfig(
     ...(prefix ? { title_prefix: prefix } : {}),
     ...(Object.hasOwn(raw, "force") && raw["force"] === true ? { force: true } : {}),
     ...(manifest ? { manifest_page_id: manifest } : {}),
+    ...(project !== undefined ? { project } : {}),
   };
 }
 

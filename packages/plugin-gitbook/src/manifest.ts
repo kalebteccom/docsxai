@@ -4,9 +4,11 @@
 // plugin keeps one page titled `docsxai manifest` next to the pages it publishes. Its body is a
 // single fenced `json` block: the page id and content hash of every section. The page is hidden
 // from the navigation and from search, and it is written in the same change request as the pages
-// it describes, so a merge always lands the pages and their hashes together. Anything read back
-// from GitBook is validated before it is trusted.
+// it describes, so a merge always lands the pages and their hashes together. The block can also
+// name the project the target belongs to. Anything read back from GitBook is validated before it
+// is trusted.
 
+import { singleLine } from "./adf-markdown.js";
 import { ID_PATTERN } from "./gitbook-client.js";
 
 export const MANIFEST_SCHEMA = "docsxai/gitbook-manifest@1";
@@ -27,7 +29,33 @@ export interface PageEntry {
 
 export interface Manifest {
   schema: typeof MANIFEST_SCHEMA;
+  /** Project the target belongs to; absent until a push sets `config.project`. */
+  project?: string;
   pages: Record<string, PageEntry>;
+}
+
+/** A project name: 1 to 100 characters on one line, with no space at either end. */
+export function isProjectName(value: unknown): value is string {
+  if (typeof value !== "string" || value.length < 1 || value.length > 100) return false;
+  return value === singleLine(value).trim();
+}
+
+/**
+ * Checks that a push for `project` may write to the target of `manifest`, and throws when it
+ * belongs to another project. Returns true when the push gives a target without one its project,
+ * which takes a manifest write.
+ */
+export function claimProject(manifest: Manifest, project: string | undefined): boolean {
+  const owner = manifest.project;
+  if (owner === project) return false;
+  if (owner !== undefined) {
+    const name = JSON.stringify(owner);
+    throw new Error(
+      `gitbook: this target belongs to project ${name}, set config.project to ${name} or publish somewhere else`,
+    );
+  }
+  manifest.project = project;
+  return true;
 }
 
 export function emptyManifest(): Manifest {
@@ -55,7 +83,8 @@ export function manifestToMarkdown(manifest: Manifest): string {
   const pages = Object.fromEntries(
     Object.entries(manifest.pages).sort(([a], [b]) => (a < b ? -1 : 1)),
   );
-  const json = JSON.stringify({ schema: manifest.schema, pages });
+  // `JSON.stringify` leaves an undefined project out.
+  const json = JSON.stringify({ schema: manifest.schema, project: manifest.project, pages });
   return [
     "docsxai push state. Deleting or editing this page makes the next push redo the work it describes.",
     "```json",
@@ -72,8 +101,9 @@ function fencedJson(markdown: string): string | null {
 
 /**
  * The manifest in a page's markdown. Content that is not a docsxai manifest throws, so a push never
- * starts over (and duplicates every page) because the state page was edited by hand. Single entries
- * that fail validation are dropped with a warning and redone.
+ * starts over (and duplicates every page) because the state page was edited by hand. The same goes
+ * for a `project` that is not a project name. Single entries that fail validation are dropped with a
+ * warning and redone, and fields this version does not know are ignored.
  */
 export function parseManifestMarkdown(
   markdown: string,
@@ -92,7 +122,10 @@ export function parseManifestMarkdown(
   if (!isObject(parsed) || parsed["schema"] !== MANIFEST_SCHEMA) throw notManifest();
   const pageMap = parsed["pages"];
   if (!isObject(pageMap)) throw notManifest();
+  const { project } = parsed;
+  if (project !== undefined && !isProjectName(project)) throw notManifest();
   const manifest = emptyManifest();
+  if (project !== undefined) manifest.project = project;
   let dropped = 0;
   // Two keys naming one page would rewrite it twice with different content, so the later key is
   // dropped and gets a page of its own.

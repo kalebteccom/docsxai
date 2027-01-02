@@ -1,5 +1,6 @@
 // Publish config and secrets for `notion:push`.
 
+import { isProjectName } from "./manifest.js";
 import {
   assertNotionBaseUrl,
   DEFAULT_NOTION_URL,
@@ -24,6 +25,8 @@ export interface NotionPublishConfig {
   force?: boolean;
   /** Id of the manifest page; skips the lookup that finds it by title. */
   manifest_page_id?: string;
+  /** Project the target belongs to. A push is refused when the manifest names another one. */
+  project?: string;
 }
 
 function optionalString(raw: Record<string, unknown>, key: string): string | undefined {
@@ -54,6 +57,12 @@ export function parseConfig(
   }
   const property = optionalString(raw, "title_property") ?? "Name";
   if (property.length > 200) throw new Error("notion: config.title_property is too long");
+  const project = Object.hasOwn(raw, "project") ? raw["project"] : undefined;
+  if (project !== undefined && !isProjectName(project)) {
+    throw new Error(
+      "notion: config.project must be 1 to 100 characters on one line, with no space at either end",
+    );
+  }
   const prefix = optionalString(raw, "title_prefix");
   const manifestId = optionalId(raw, "manifest_page_id");
   return {
@@ -63,6 +72,7 @@ export function parseConfig(
     ...(prefix ? { title_prefix: prefix } : {}),
     ...(Object.hasOwn(raw, "force") && raw["force"] === true ? { force: true } : {}),
     ...(manifestId ? { manifest_page_id: manifestId } : {}),
+    ...(project !== undefined ? { project } : {}),
   };
 }
 

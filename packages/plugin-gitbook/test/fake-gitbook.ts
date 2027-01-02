@@ -2,13 +2,17 @@
 // the publisher makes (page listing, page read, change request create, content batch, merge,
 // archive), rejects any request without the expected bearer token, and counts every write so tests
 // can assert "second push of unchanged content: zero writes" against real HTTP traffic. A content
-// batch is atomic like the real one: a single invalid change rejects the whole batch.
+// batch is atomic like the real one: a single invalid change rejects the whole batch. It enforces the
+// documented limits (50 changes per batch, 20 files per `insert_files`, a slug unique among the
+// siblings that hold one).
 
 import * as http from "node:http";
 import type { AddressInfo } from "node:net";
 
 export interface FakePage {
   id: string;
+  /** A link holds no slug: the listing leaves it out, and it takes none from its siblings. */
+  type: "document" | "group" | "link";
   title: string;
   slug: string;
   parent: string | null;
@@ -146,6 +150,7 @@ export async function startFakeGitBook(token: string): Promise<FakeGitBook> {
       const id = page.id ?? `pg${nextPage++}`;
       const seeded: FakePage = {
         id,
+        type: "document",
         slug: id,
         parent: null,
         markdown: "",
@@ -166,9 +171,8 @@ export async function startFakeGitBook(token: string): Promise<FakeGitBook> {
       .map((p) => ({
         id: p.id,
         title: p.title,
-        type: "document",
-        slug: p.slug,
-        path: p.slug,
+        type: p.type,
+        ...(p.type === "link" ? {} : { slug: p.slug, path: p.slug }),
         hidden: p.hidden,
         urls: { app: `https://app.gitbook.com/s/${SPACE}/${p.slug}` },
         pages: tree(p.id),
@@ -180,8 +184,11 @@ export async function startFakeGitBook(token: string): Promise<FakeGitBook> {
     const files = [...cr.files];
     const fileRefs = new Map<string, string>();
     const touched: unknown[] = [];
+    if (changes.length < 1 || changes.length > 50) throw new Error("changes must hold 1 to 50");
     for (const change of changes) {
       if (change.operation === "insert_files") {
+        const count = change.files?.length ?? 0;
+        if (count < 1 || count > 20) throw new Error("files must hold 1 to 20");
         for (const f of change.files ?? []) {
           const file: FakeFile = {
             id: `file${nextFile++}`,
@@ -189,6 +196,7 @@ export async function startFakeGitBook(token: string): Promise<FakeGitBook> {
             contentType: f.contentType,
             data: Buffer.from(f.base64, "base64"),
           };
+          if (fileRefs.has(f.ref)) throw new Error(`ref ${f.ref} is not unique`);
           files.push(file);
           fileRefs.set(f.ref, file.id);
         }
@@ -202,11 +210,19 @@ export async function startFakeGitBook(token: string): Promise<FakeGitBook> {
       if (change.operation === "insert_page") {
         if (change.into !== undefined && !pages.has(change.into)) throw new Error("unknown parent");
         const id = `pg${nextPage++}`;
+        const slug = change.slug ?? id;
+        const parent = change.into ?? null;
+        for (const p of pages.values()) {
+          if (p.parent === parent && p.type !== "link" && p.slug === slug) {
+            throw new Error(`slug ${slug} is already used by a sibling`);
+          }
+        }
         pages.set(id, {
           id,
+          type: "document",
           title: title ?? "Untitled",
-          slug: change.slug ?? id,
-          parent: change.into ?? null,
+          slug,
+          parent,
           markdown,
           hidden: change.hidden === true,
           noIndex: change.noIndex === true,

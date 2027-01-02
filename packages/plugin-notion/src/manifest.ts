@@ -3,7 +3,8 @@
 // A Notion page created through the API has no custom property to hold data (a page under a page
 // has only its title), so the plugin keeps one page, titled `docsxai manifest`, next to the pages
 // it publishes. Its body is code blocks holding compact JSON: the page id and content hash of
-// every published page. Anything read back from Notion is validated before it is trusted.
+// every published page, and the project the target belongs to when one is configured. Anything read
+// back from Notion is validated before it is trusted.
 
 import { isNotionUrl, normalizeId } from "./notion-client.js";
 import { codeBlocks, type NotionBlock } from "./notion-blocks.js";
@@ -26,7 +27,36 @@ export interface PageEntry {
 
 export interface Manifest {
   schema: typeof MANIFEST_SCHEMA;
+  /** Project the target belongs to; absent until a push sets `config.project`. */
+  project?: string;
   pages: Record<string, PageEntry>;
+}
+
+/** A project name: 1 to 100 characters on one line, with no space at either end. */
+export function isProjectName(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length <= 100 &&
+    /^\S(.*\S)?$/u.test(value) &&
+    !/[\p{Cc}\u2028\u2029]/u.test(value)
+  );
+}
+
+/**
+ * Checks that a push for `project` may write to the target of `manifest`, and throws when it
+ * belongs to another project. Returns true when the push gives a target without one its project,
+ * which takes a manifest write.
+ */
+export function claimProject(manifest: Manifest, project: string | undefined): boolean {
+  if (manifest.project === undefined) {
+    manifest.project = project;
+    return project !== undefined;
+  }
+  if (manifest.project === project) return false;
+  const owner = JSON.stringify(manifest.project);
+  throw new Error(
+    `notion: this target belongs to project ${owner}, set config.project to ${owner} or publish somewhere else`,
+  );
 }
 
 const nullMap = <T>(): Record<string, T> => Object.create(null) as Record<string, T>;
@@ -66,7 +96,9 @@ function sortedPages(manifest: Manifest): Record<string, PageEntry> {
 
 /** The blocks of the manifest page: a short note, then the JSON in code blocks. */
 export function manifestBlocks(manifest: Manifest): NotionBlock[] {
-  const json = JSON.stringify({ schema: manifest.schema, pages: sortedPages(manifest) });
+  const { schema, project } = manifest;
+  // `JSON.stringify` leaves an undefined project out.
+  const json = JSON.stringify({ schema, project, pages: sortedPages(manifest) });
   const note =
     "docsxai push state. Deleting or editing this page makes the next push redo the work it describes.";
   return [
@@ -78,7 +110,9 @@ export function manifestBlocks(manifest: Manifest): NotionBlock[] {
 /**
  * The manifest in the text of a page's code blocks. Content that is not a docsxai manifest throws,
  * so a push never starts over (and duplicates every page) because the state page was edited by
- * hand. Single entries that fail validation are dropped with a warning and redone.
+ * hand. The same goes for a `project` that is not a project name. Single entries that fail
+ * validation are dropped with a warning and redone, and fields this version does not know are
+ * ignored.
  */
 export function parseManifestText(
   text: string,
@@ -95,7 +129,10 @@ export function parseManifestText(
   if (!isObject(parsed) || parsed["schema"] !== MANIFEST_SCHEMA) throw notManifest();
   const pageMap = parsed["pages"];
   if (!isObject(pageMap)) throw notManifest();
+  const { project } = parsed;
+  if (project !== undefined && !isProjectName(project)) throw notManifest();
   const manifest = emptyManifest();
+  if (project !== undefined) manifest.project = project;
   let dropped = 0;
   // Two keys naming one page would rewrite it twice with different content, so the later key is
   // dropped and gets a page of its own.

@@ -30,6 +30,7 @@ import {
   withTitle,
 } from "../src/adf-markdown.js";
 import { parseConfig } from "../src/config.js";
+import { MAX_PAGE_FILES, freeSlugs } from "../src/content-batch.js";
 import {
   GitBookClient,
   MAX_RESPONSE_BYTES,
@@ -39,6 +40,7 @@ import {
 } from "../src/gitbook-client.js";
 import {
   MANIFEST_SCHEMA,
+  MANIFEST_SLUG,
   MANIFEST_TITLE,
   type Manifest,
   emptyManifest,
@@ -931,6 +933,52 @@ describe("gitbook publisher: size caps", () => {
     expect(markdown.match(/\*Screenshot not uploaded: /g)).toHaveLength(2);
   });
 
+  /** A page with `count` screenshots, all read from one small file. */
+  async function manyShots(dir: string, count: number): Promise<AdfProjection> {
+    const sourcePath = path.join(dir, "shot.png");
+    await fs.writeFile(sourcePath, PNG_A);
+    const names = Array.from({ length: count }, (_, i) => `shot-${i}.png`);
+    return projectionOf(
+      names.map(media),
+      names.map((fileName) => ({ fileName, sourcePath, sha256: "0".repeat(64) })),
+    );
+  }
+
+  it("sends 21 screenshots of one page in one batch and keeps track of the page", async () => {
+    const dir = await makeWorkspace();
+    const projection = await manyShots(dir, 21);
+    const publisher = createGitBookPublisher(LOOPBACK);
+    const run = await publisher.publish(makeCtx(dir, projection, capture().log));
+
+    expect(server.files).toHaveLength(21);
+    expect(server.batches).toBe(2); // the page, the manifest
+    const page = server.pages.get(run.pages[0]!.id)!;
+    expect(page.title).toBe("Big");
+    for (const file of server.files) {
+      expect(page.markdown).toContain(`![${file.name}](/files/${file.id})`);
+    }
+    expect(readManifest().pages["index"]!.pageId).toBe(page.id);
+
+    const writes = server.writes;
+    const again = await publisher.publish(makeCtx(dir, projection, capture().log));
+    expect(again.pages.map((p) => p.action)).toEqual(["unchanged"]);
+    expect(server.writes).toBe(writes);
+  });
+
+  it("sends at most 980 screenshots with one page and captions the rest", async () => {
+    const dir = await makeWorkspace();
+    const projection = await manyShots(dir, MAX_PAGE_FILES + 1);
+    const run = await createGitBookPublisher(LOOPBACK).publish(
+      makeCtx(dir, projection, capture().log),
+    );
+    expect(MAX_PAGE_FILES).toBe(980);
+    expect(server.files).toHaveLength(MAX_PAGE_FILES);
+    expect(run.warnings.filter((w) => w.includes("at most 980 screenshots"))).toHaveLength(1);
+    expect(server.pages.get(run.pages[0]!.id)!.markdown).toContain(
+      "*Screenshot not uploaded: shot-980.png*",
+    );
+  });
+
   it("refuses a page whose markdown is over 1 MiB, and writes nothing", async () => {
     const dir = await makeWorkspace();
     const text = "a".repeat(MAX_PAGE_MARKDOWN_BYTES + 1);
@@ -995,6 +1043,132 @@ describe("gitbook publisher: page identity", () => {
         makeCtx(dir, projection, capture().log, { title_prefix: "docsxai " }),
       ),
     ).rejects.toThrow(/named like the manifest page/);
+  });
+});
+
+describe("gitbook publisher: slugs", () => {
+  const sections = sectionsProjection([
+    ["checkout", "Checkout"],
+    ["checkout-2", "Second checkout"],
+    ["login", "Login"],
+  ]);
+  const slugOf = (run: { pages: Array<{ id: string }> }, i: number) =>
+    server.pages.get(run.pages[i]!.id)!.slug;
+
+  it("gives a new page the first free slug when a page or a group next to it has its own", async () => {
+    const dir = await makeWorkspace();
+    server.seedPage({ title: "Written by hand", slug: "checkout" });
+    server.seedPage({ title: "Sign in", slug: "login", type: "group" });
+    server.seedPage({ title: "State", slug: MANIFEST_SLUG });
+    const publisher = createGitBookPublisher(LOOPBACK);
+    const run1 = await publisher.publish(makeCtx(dir, sections, capture().log));
+    // checkout-2 belongs to the section of that name in the same push.
+    expect([0, 1, 2].map((i) => slugOf(run1, i))).toEqual(["checkout-3", "checkout-2", "login-2"]);
+    expect(manifestPage().slug).toBe(`${MANIFEST_SLUG}-2`);
+
+    const writes = server.writes;
+    const run2 = await publisher.publish(makeCtx(dir, sections, capture().log));
+    expect(run2.pages.map((p) => p.action)).toEqual(["unchanged", "unchanged", "unchanged"]);
+    expect(server.writes).toBe(writes);
+  });
+
+  it("keeps the slug when only a link or a page under another parent is named like it", async () => {
+    const dir = await makeWorkspace();
+    server.seedPage({ title: "Link", slug: "checkout", type: "link" });
+    server.seedPage({ id: "other", title: "Other" });
+    server.seedPage({ title: "Nested", slug: "login", parent: "other" });
+    const run = await createGitBookPublisher(LOOPBACK).publish(
+      makeCtx(dir, sections, capture().log),
+    );
+    expect([0, 1, 2].map((i) => slugOf(run, i))).toEqual(["checkout", "checkout-2", "login"]);
+  });
+
+  it("looks at the siblings under parent_page_id", async () => {
+    const dir = await makeWorkspace();
+    server.seedPage({ id: "home", title: "Home" });
+    server.seedPage({ title: "Nested", slug: "login", parent: "home" });
+    const run = await createGitBookPublisher(LOOPBACK).publish(
+      makeCtx(dir, sections, capture().log, { parent_page_id: "home" }),
+    );
+    expect(slugOf(run, 2)).toBe("login-2");
+  });
+
+  it("keeps a suffixed slug within 100 characters and ignores letter case", () => {
+    const long = "x".repeat(100);
+    const live = [long.toUpperCase(), `${"x".repeat(98)}-2`].map((slug, i) => ({
+      id: `p${i}`,
+      title: "",
+      type: "document",
+      slug,
+      pages: [],
+    }));
+    expect(freeSlugs([long], live).get(long)).toBe(`${"x".repeat(98)}-3`);
+  });
+});
+
+describe("gitbook publisher: project", () => {
+  const sections = sectionsProjection([["checkout", "Checkout"]]);
+  const push = async (dir: string, extra: Record<string, unknown> = {}) =>
+    createGitBookPublisher(LOOPBACK).publish(makeCtx(dir, sections, capture().log, extra));
+
+  it("refuses a push for another project or for none before any write, forced or not", async () => {
+    const dir = await makeWorkspace();
+    await push(dir, { project: "Shop docs" });
+    expect(readManifest().project).toBe("Shop docs");
+    const writes = server.writes;
+    for (const extra of [{ project: "Admin docs" }, { project: "Admin docs", force: true }, {}]) {
+      await expect(push(dir, extra)).rejects.toThrow(
+        'gitbook: this target belongs to project "Shop docs", set config.project to "Shop docs" or publish somewhere else',
+      );
+    }
+    expect(server.writes).toBe(writes);
+
+    const same = await push(dir, { project: "Shop docs" });
+    expect(same.pages.map((p) => p.action)).toEqual(["unchanged"]);
+    expect(server.writes).toBe(writes);
+  });
+
+  it("gives a target without a project the configured one, even when no page changed", async () => {
+    const dir = await makeWorkspace();
+    await push(dir);
+    const before = readManifest();
+    expect(before.project).toBeUndefined();
+    expect(manifestPage().markdown).not.toContain('"project"');
+    const writes = server.writes;
+
+    const run = await push(dir, { project: "Shop docs" });
+    expect(run.pages.map((p) => p.action)).toEqual(["unchanged"]);
+    expect(server.writes - writes).toBe(3); // change request, manifest batch, merge
+    expect(readManifest().project).toBe("Shop docs");
+    expect(readManifest().pages).toEqual(before.pages);
+
+    const settled = server.writes;
+    await push(dir, { project: "Shop docs" });
+    expect(server.writes).toBe(settled);
+  });
+
+  it("parseConfig takes 1 to 100 characters on one line", () => {
+    const project = (value: unknown) => parseConfig({ space_id: "s", project: value }).project;
+    expect(project("Shop docs")).toBe("Shop docs");
+    expect(project("x".repeat(100))).toHaveLength(100);
+    expect(project(undefined)).toBeUndefined();
+    for (const bad of ["", " ", "x".repeat(101), " a", "a\nb", "a\u2028b", 7, null]) {
+      expect(() => project(bad)).toThrow(/config\.project must be 1 to 100 characters/);
+    }
+  });
+
+  it("reads a manifest with a field it does not know, and refuses an unusable project", () => {
+    const parse = (extra: Record<string, unknown>) =>
+      parseManifestMarkdown(
+        `\`\`\`json\n${JSON.stringify({ schema: MANIFEST_SCHEMA, pages: {}, ...extra })}\n\`\`\``,
+        () => {},
+        "t",
+      );
+    expect(parse({ later: { a: 1 } })).toEqual(emptyManifest());
+    expect(parse({ project: "a" }).project).toBe("a");
+    for (const project of ["", 7, null]) {
+      expect(() => parse({ project })).toThrow("is not a docsxai manifest");
+    }
   });
 });
 

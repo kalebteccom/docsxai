@@ -10,11 +10,16 @@
 // only pages whose hash changed and the manifest only when something was written, so an unchanged
 // pack costs a lookup of the manifest page, a read of it and zero writes. The manifest is written
 // last, and a page whose rewrite did not finish is recorded with an empty hash, so a push that
-// fails midway redoes exactly that page.
+// fails midway redoes exactly that page. The manifest can also name the project the target belongs
+// to; a push for another one is refused before any write.
 //
-// Rewriting a page deletes its content blocks and appends the new ones, in that order: Notion has
-// no call that replaces children. An image upload expires an hour after it is made unless a block
-// uses it, so images are uploaded after the old blocks are gone and right before the append.
+// Writing a page goes in this order: upload its images, create the page or set its title, delete
+// the old content blocks, append the new ones. Notion has no call that replaces children.
+//   - A failed upload leaves the page and its manifest entry as they were, and creates no page.
+//   - From the create or the title on, the entry holds the empty hash until the last append is done.
+// An upload expires an hour after it is made unless a block uses it, so a page's images are uploaded
+// right before that page is written. If clearing a very long page outlasts the hour, the append is
+// refused and the next push uploads again; the old blocks are gone by then, so it has little to clear.
 //
 // The token is read from the environment variable named in `secretsEnv.token` and is masked in
 // every error and log line.
@@ -31,6 +36,7 @@ import {
 } from "@docsxai/engine";
 import { maskToken, type NotionPublishConfig, parseConfig } from "./config.js";
 import {
+  claimProject,
   emptyManifest,
   type Manifest,
   MANIFEST_TITLE,
@@ -114,6 +120,26 @@ function assertDistinctSections(documents: AdfDocument[], titlePrefix = ""): voi
       throw new Error(
         `notion: section "${doc.section}" is named like the manifest page "${MANIFEST_TITLE}", rename it`,
       );
+    }
+  }
+}
+
+/**
+ * Refuses a document with two screenshots that fold to one safe name, since the page would show one
+ * of them in both places. The same file listed twice is one screenshot.
+ */
+function assertDistinctScreenshots(documents: AdfDocument[]): void {
+  for (const doc of documents) {
+    const byName = new Map<string, { fileName: string; sourcePath: string }>();
+    for (const att of doc.attachments) {
+      const name = safeName(att.fileName);
+      const other = byName.get(name) ?? att;
+      if (other.fileName !== att.fileName || other.sourcePath !== att.sourcePath) {
+        throw new Error(
+          `notion: section "${doc.section}" has screenshots "${other.fileName}" and "${att.fileName}", which both upload as "${name}", rename one of them`,
+        );
+      }
+      byName.set(name, att);
     }
   }
 }
@@ -248,8 +274,11 @@ export function createNotionPublisher(options: NotionPublisherOptions = {}): Pub
         const config = parseConfig(ctx.config, options);
         const projection = await loadProjection(ctx);
         assertDistinctSections(projection.documents, config.title_prefix);
+        assertDistinctScreenshots(projection.documents);
         const client = new NotionClient(config.base_url, token, mask, options);
         const { manifest, pageId: manifestPageId } = await loadManifest(client, config, log);
+        const claimed = claimProject(manifest, config.project);
+        const warn = (m: string) => log.warn(m);
 
         let dirty = false;
         const pages: PublishResult["pages"] = [];
@@ -305,6 +334,17 @@ export function createNotionPublisher(options: NotionPublisherOptions = {}): Pub
               existing = null;
             }
 
+            // Uploaded before anything on the page changes, so a refused upload costs no content.
+            const ids = new Map<string, string>();
+            for (const name of used) {
+              const image = images.get(name)!;
+              if (image.data.byteLength > MAX_UPLOAD_BYTES) {
+                log.warn(`section "${doc.section}": ${tooBigNote(image).note}`);
+                continue;
+              }
+              ids.set(name, await client.uploadFile(name, image.data, "image/png"));
+            }
+
             // The entry records "redo me" until the last block is appended.
             const page =
               existing ?? (await client.createPage(config.parent, titleProperties(config, title)));
@@ -316,16 +356,7 @@ export function createNotionPublisher(options: NotionPublisherOptions = {}): Pub
             dirty = true;
             if (existing) {
               await client.setProperties(page.id, titleProperties(config, title));
-              await client.clearChildren(page.id);
-            }
-            const ids = new Map<string, string>();
-            for (const name of used) {
-              const image = images.get(name)!;
-              if (image.data.byteLength > MAX_UPLOAD_BYTES) {
-                log.warn(`section "${doc.section}": ${tooBigNote(image).note}`);
-                continue;
-              }
-              ids.set(name, await client.uploadFile(name, image.data, "image/png"));
+              await client.clearChildren(page.id, warn);
             }
             const real: ImageResolver = (name) => {
               const image = images.get(name);
@@ -353,11 +384,12 @@ export function createNotionPublisher(options: NotionPublisherOptions = {}): Pub
         }
         // The manifest still records what was written before a failure. Each call is bounded by the
         // client timeout, and a failed manifest write never hides the error that stopped the push.
-        if (dirty) {
+        // A new project alone is written only by a push that succeeded.
+        if (dirty || (claimed && !failure)) {
           try {
             const blocks = manifestBlocks(manifest);
             if (manifestPageId) {
-              await client.clearChildren(manifestPageId);
+              await client.clearChildren(manifestPageId, warn);
               await client.appendBlocks(manifestPageId, blocks);
             } else {
               const created = await client.createPage(
